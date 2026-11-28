@@ -25,10 +25,18 @@
 //! (handshake, keepalives, acked transfers incl. chunked
 //! segmentation, SESS_TERM) runs unchanged inside TLS.
 //!
+//! Mutual TLS (Phase 31): TlsServerSetup::from_pem_with_client_auth
+//! requires a client certificate whose leaf DER matches one of the
+//! operator-pinned SHA-256 fingerprints (mandatory client auth), and
+//! TlsClientSetup::pinned_with_client_cert /
+//! from_pin_with_client_cert present a client certificate chain +
+//! key to such servers. Any other (or missing) client certificate
+//! fails the handshake closed.
+//!
 //! Honest scope: RFC 9174 section 4.2 discovery of TLS support over
-//! well-known ports and client-certificate authentication (mutual
-//! TLS) are future work; the pin is checked per connection; the
-//! daemon/CLI wiring lives in dtn-daemon (Phase 30).
+//! well-known ports is future work; the pins are checked per
+//! connection; the daemon/CLI wiring lives in dtn-daemon (Phases
+//! 30/31).
 
 use std::io;
 use std::net::TcpStream;
@@ -36,6 +44,7 @@ use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::stream::StreamOwned;
 use rustls::conn::SideData;
@@ -97,17 +106,39 @@ impl TlsServerSetup {
     /// Build the server setup from a PEM certificate chain and PEM
     /// private key (ECDSA or RSA, as parsed by rustls-pemfile).
     pub fn from_pem(cert_chain_pem: &str, key_pem: &str) -> Result<Self, TlsError> {
-        let mut pem = cert_chain_pem.as_bytes();
-        let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut pem)
-            .collect::<Result<_, _>>()?;
-        if certs.is_empty() {
-            return Err(TlsError::Config("no certificates in PEM chain"));
-        }
-        let mut key_pem_bytes = key_pem.as_bytes();
-        let key = rustls_pemfile::private_key(&mut key_pem_bytes)?
-            .ok_or(TlsError::Config("no private key found in PEM"))?;
+        let (certs, key) = load_certs_and_key(cert_chain_pem, key_pem)?;
         let config = ServerConfig::builder()
             .with_no_client_auth()
+            .with_single_cert(certs, key)?;
+        Ok(TlsServerSetup { config: Arc::new(config) })
+    }
+
+    /// Mutual TLS accept side (Phase 31): require a client
+    /// certificate whose leaf DER matches one of the pinned SHA-256
+    /// fingerprints. The rustls client-cert verifier defaults to
+    /// mandatory client auth, so a contact without a client
+    /// certificate fails the handshake closed, and so does a
+    /// certificate that is not in the pinned set.
+    pub fn from_pem_with_client_auth(
+        cert_chain_pem: &str,
+        key_pem: &str,
+        client_pins: &[[u8; 32]],
+    ) -> Result<Self, TlsError> {
+        if client_pins.is_empty() {
+            return Err(TlsError::Config(
+                "client auth requested but no client pins were given",
+            ));
+        }
+        let (certs, key) = load_certs_and_key(cert_chain_pem, key_pem)?;
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier = Arc::new(PinnedClientVerifier {
+            pins: client_pins.to_vec(),
+            provider: provider.clone(),
+        });
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
             .with_single_cert(certs, key)?;
         Ok(TlsServerSetup { config: Arc::new(config) })
     }
@@ -141,16 +172,67 @@ impl TlsClientSetup {
     /// (e.g. the hex pin an operator recorded out of band; see
     /// `dtn_daemon::tls_pin_from_spec` for the hex/@pem decoding).
     pub fn from_pin(pin: [u8; 32], server_name: &str) -> Result<Self, TlsError> {
+        Self::build(pin, server_name, None)
+    }
+
+    /// Mutual TLS dial side (Phase 31): pin the server certificate as
+    /// usual AND present a client certificate chain + private key to
+    /// servers with mandatory client authentication.
+    pub fn pinned_with_client_cert(
+        cert_pem: &str,
+        server_name: &str,
+        client_cert_chain_pem: &str,
+        client_key_pem: &str,
+    ) -> Result<Self, TlsError> {
+        Self::from_pin_with_client_cert(
+            cert_pin(cert_pem)?,
+            server_name,
+            client_cert_chain_pem,
+            client_key_pem,
+        )
+    }
+
+    /// Same as pinned_with_client_cert, but with a raw 32-byte
+    /// server-certificate pin (see from_pin).
+    pub fn from_pin_with_client_cert(
+        pin: [u8; 32],
+        server_name: &str,
+        client_cert_chain_pem: &str,
+        client_key_pem: &str,
+    ) -> Result<Self, TlsError> {
+        let mut pem = client_cert_chain_pem.as_bytes();
+        let certs: Vec<CertificateDer<'static>> =
+            rustls_pemfile::certs(&mut pem).collect::<Result<_, _>>()?;
+        if certs.is_empty() {
+            return Err(TlsError::Config("no client certificates in PEM chain"));
+        }
+        let mut key_pem_bytes = client_key_pem.as_bytes();
+        let key = rustls_pemfile::private_key(&mut key_pem_bytes)?
+            .ok_or(TlsError::Config("no client private key found in PEM"))?;
+        Self::build(pin, server_name, Some((certs, key)))
+    }
+
+    fn build(
+        pin: [u8; 32],
+        server_name: &str,
+        client_auth: Option<(
+            Vec<CertificateDer<'static>>,
+            rustls::pki_types::PrivateKeyDer<'static>,
+        )>,
+    ) -> Result<Self, TlsError> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = Arc::new(PinnedVerifier {
             pin,
             provider: provider.clone(),
         });
-        let config = ClientConfig::builder_with_provider(provider)
+        let builder = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
             .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth();
+            .with_custom_certificate_verifier(verifier);
+        let config = match client_auth {
+            Some((certs, key)) => builder.with_client_auth_cert(certs, key)?,
+            None => builder.with_no_client_auth(),
+        };
         Ok(TlsClientSetup {
             config: Arc::new(config),
             server_name: server_name.to_string(),
@@ -212,6 +294,94 @@ impl ServerCertVerifier for PinnedVerifier {
         } else {
             Err(Error::General(
                 "pinned certificate mismatch (TOFU fingerprint)".to_string(),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// Load a PEM certificate chain + private key (shared by both
+/// accept-side setups).
+fn load_certs_and_key(
+    cert_chain_pem: &str,
+    key_pem: &str,
+) -> Result<
+    (
+        Vec<CertificateDer<'static>>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+    ),
+    TlsError,
+> {
+    let mut pem = cert_chain_pem.as_bytes();
+    let certs: Vec<CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut pem).collect::<Result<_, _>>()?;
+    if certs.is_empty() {
+        return Err(TlsError::Config("no certificates in PEM chain"));
+    }
+    let mut key_pem_bytes = key_pem.as_bytes();
+    let key = rustls_pemfile::private_key(&mut key_pem_bytes)?
+        .ok_or(TlsError::Config("no private key found in PEM"))?;
+    Ok((certs, key))
+}
+
+/// A ClientCertVerifier (server side) that requires a client
+/// certificate and accepts exactly the ones whose leaf DER matches a
+/// pinned SHA-256 fingerprint. TLS-level signature verification stays
+/// with the rustls provider's standard algorithm set, so only the
+/// chain-of-trust decision is replaced by the pin — the same TOFU
+/// model as the server pin.
+#[derive(Debug)]
+struct PinnedClientVerifier {
+    pins: Vec<[u8; 32]>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ClientCertVerifier for PinnedClientVerifier {
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        let digest: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
+        if self.pins.contains(&digest) {
+            Ok(ClientCertVerified::assertion())
+        } else {
+            Err(Error::General(
+                "client certificate not in the pinned set".to_string(),
             ))
         }
     }
@@ -414,5 +584,109 @@ mod tests {
             TlsError::Config("bad setup").to_string(),
             "tls config error: bad setup"
         );
+    }
+
+    #[test]
+    fn mutual_tls_full_session_with_client_cert() {
+        let (server_pem, server_key) = test_cert();
+        let (client_pem, client_key) = test_cert();
+        let server_setup = TlsServerSetup::from_pem_with_client_auth(
+            &server_pem,
+            &server_key,
+            &[cert_pin(&client_pem).unwrap()],
+        )
+        .unwrap();
+        let client_setup = TlsClientSetup::pinned_with_client_cert(
+            &server_pem,
+            "localhost",
+            &client_pem,
+            &client_key,
+        )
+        .unwrap();
+
+        let (c_sock, s_sock) = channel();
+        let server_thread = std::thread::spawn(move || {
+            let tls = server_setup.upgrade(s_sock).unwrap();
+            let mut passive = Session::new(tls, "dtn://node-b", 30);
+            passive.handshake(false).unwrap();
+            loop {
+                match passive.pump().unwrap() {
+                    Some(Event::Bundle(b)) => break b,
+                    _ => continue,
+                }
+            }
+        });
+
+        let tls = client_setup.upgrade(c_sock).unwrap();
+        let mut active = Session::new(tls, "dtn://node-a", 30);
+        active.handshake(true).unwrap();
+        active.send_bundle(b"mutual tls payload").unwrap();
+        assert_eq!(
+            server_thread.join().unwrap(),
+            b"mutual tls payload".to_vec()
+        );
+    }
+
+    #[test]
+    fn server_without_client_cert_fails_closed() {
+        let (server_pem, server_key) = test_cert();
+        let (client_pem, _client_key) = test_cert();
+        let server_setup = TlsServerSetup::from_pem_with_client_auth(
+            &server_pem,
+            &server_key,
+            &[cert_pin(&client_pem).unwrap()],
+        )
+        .unwrap();
+        // the client presents NO certificate at all
+        let client_setup = TlsClientSetup::pinned(&server_pem, "localhost").unwrap();
+
+        let (c_sock, s_sock) = channel();
+        let server_thread = std::thread::spawn(move || server_setup.upgrade(s_sock).is_err());
+        assert!(
+            client_setup.upgrade(c_sock).is_err(),
+            "the contact must fail closed without a client certificate"
+        );
+        assert!(server_thread.join().unwrap());
+    }
+
+    #[test]
+    fn unpinned_client_cert_fails_closed() {
+        let (server_pem, server_key) = test_cert();
+        let (client_pem, client_key) = test_cert();
+        let (stranger_pem, stranger_key) = test_cert();
+        let server_setup = TlsServerSetup::from_pem_with_client_auth(
+            &server_pem,
+            &server_key,
+            &[cert_pin(&client_pem).unwrap()],
+        )
+        .unwrap();
+        // the client presents a syntactically valid certificate that
+        // is NOT in the pinned set
+        let client_setup = TlsClientSetup::pinned_with_client_cert(
+            &server_pem,
+            "localhost",
+            &stranger_pem,
+            &stranger_key,
+        )
+        .unwrap();
+
+        let (c_sock, s_sock) = channel();
+        let server_thread = std::thread::spawn(move || server_setup.upgrade(s_sock).is_err());
+        assert!(
+            client_setup.upgrade(c_sock).is_err(),
+            "an unpinned client certificate must fail the handshake"
+        );
+        assert!(server_thread.join().unwrap());
+    }
+
+    #[test]
+    fn client_auth_without_pins_is_rejected() {
+        let (server_pem, server_key) = test_cert();
+        assert!(matches!(
+            TlsServerSetup::from_pem_with_client_auth(&server_pem, &server_key, &[]),
+            Err(TlsError::Config(
+                "client auth requested but no client pins were given"
+            ))
+        ));
     }
 }
