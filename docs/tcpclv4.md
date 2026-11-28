@@ -97,11 +97,49 @@ The daemon consumes the TLS layer directly, behind the cargo feature
   feature abort the daemon instead of silently downgrading the
   contacts to plain TCP.
 
+## Mutual TLS client certificates (Phase 31)
+
+The TLS layer now supports client-certificate authentication in the
+same pin-per-certificate style as the server pin:
+
+- Accept side: `TlsServerSetup::from_pem_with_client_auth(chain_pem,
+  key_pem, client_pins)` builds a rustls `ServerConfig` with a
+  custom `ClientCertVerifier` (`PinnedClientVerifier`). Client auth
+  is MANDATORY (rustls default `client_auth_mandatory = true`): a
+  contact without a client certificate fails the handshake, and so
+  does a certificate whose leaf DER does not match one of the pinned
+  SHA-256 fingerprints. TLS-level handshake signatures remain fully
+  verified by rustls; only the chain-of-trust decision is replaced
+  by the pin.
+- Dial side: `TlsClientSetup::pinned_with_client_cert(server_pem,
+  name, client_chain_pem, client_key_pem)` (or
+  `from_pin_with_client_cert` with a raw 32-byte pin) presents the
+  client certificate chain + key while still pinning the server
+  certificate exactly as in Phase 29.
+
+Daemon wiring (feature `tls`):
+
+    # Node B — accept TLS contacts, requiring a pinned client certificate
+    dtn-link daemon --listen 0.0.0.0:4556 \
+        --tls-cert node-b.pem --tls-key node-b-key.pem \
+        --tls-client-pin 9f86d081...        # repeatable; @cert.pem also allowed
+
+    # Node A — dial B over TLS and present OUR client certificate
+    dtn-link daemon --listen 0.0.0.0:4557 --peers 127.0.0.1:4556 \
+        --tls-pin 6d1f3a55... --tls-name localhost \
+        --tls-client-cert node-a.pem --tls-client-key node-a-key.pem
+
+Fail-closed rules: client auth configured without at least one pin
+is a config error; a dial-side `--tls-client-cert` without
+`--tls-client-key` (or vice versa) aborts at startup; a missing or
+unpinned client certificate fails the TLS handshake on both sides.
+
 ## Not implemented yet (honest scope)
 
 - Well-known-port TLS discovery (RFC 9174 section 4.4 says nodes
-  SHOULD listen on a TLS-capable port; operators choose the port) and
-  client-certificate (mutual TLS) authentication.
+  SHOULD listen on a TLS-capable port; operators choose the port)
+  and an automated CA / certificate issuance flow (operators pin
+  certificate fingerprints out of band, as with the keyring).
 - Transfer/session extension items (sections 4.8 and 5.2.5).
 - Per-segment XFER_ACKs and reactive fragmentation on partially
   acknowledged transfers (the receiver acknowledges only the

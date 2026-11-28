@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.30.0 (2026-11-28)
+
+Phase 31 — mutual TLS: client-certificate authentication for the
+RFC 9174 TCPCLv4 TLS session (the first "Next" item of the Phase 30
+roadmap). Everything stays behind the cargo feature `tls`.
+
+- dtn-tcpcl::v4_tls:
+  - TlsServerSetup::from_pem_with_client_auth(cert_chain_pem,
+    key_pem, client_pins) — accept side with MANDATORY client auth:
+    a new PinnedClientVerifier (rustls ClientCertVerifier) accepts
+    exactly the client certificates whose leaf DER matches one of
+    the pinned SHA-256 fingerprints; a missing client certificate
+    fails the handshake closed (client_auth_mandatory defaults to
+    true), and so does an unpinned one. TLS-level signature
+    verification stays with the rustls provider.
+  - TlsClientSetup::pinned_with_client_cert(cert_pem, server_name,
+    client_cert_chain_pem, client_key_pem) and
+    from_pin_with_client_cert(...) — dial side presents a client
+    certificate chain + key while still pinning the server
+    certificate; from_pin/pinned were refactored over a shared
+    build() helper.
+  - load_certs_and_key() shared PEM loader for both accept-side
+    setups.
+- dtn-daemon:
+  - TlsServerPem::client_pins (pin specs, decoded with
+    tls_pin_from_spec) — startup builds the accept side with
+    mandatory client auth when pins are configured.
+  - TlsPeerPin::client_cert_pem + client_key_pem — the dial side
+    presents a client certificate; a one-sided cert/key pair is a
+    startup error (tls_client_setup helper, fail closed).
+- cli: dtn-link daemon gains --tls-client-pin (repeatable, accept
+  side), --tls-client-cert + --tls-client-key (dial side); usage
+  text updated.
+- 6 new feature-gated tests over real loopback TLS: an mTLS
+  TCPCLv4 session, a contact without a client certificate failing
+  closed, an unpinned client certificate failing closed, a no-pins
+  config rejected, a full two-node daemon contact round trip over
+  mutual TLS, and the cert/key pair-together config check.
+- docs: tcpclv4.md mutual TLS section, README status + standards
+  + component row, architecture.md Phase 31 section + roadmap;
+  workspace bumped to 0.30.0.
+- Honest scope: well-known-port TLS discovery and an automated CA /
+  certificate issuance flow remain future work (operators pin
+  certificate fingerprints out of band, as with the keyring).
+
 ## 0.29.0 (2026-11-27)
 
 Phase 30 — daemon/CLI wiring of TLS contacts (RFC 9174 section

@@ -14,7 +14,7 @@
 10. Federation layer — inter-region routing via gateway peers [implemented — dtn-federation (Phase 14)]
 11. Platform shell boundary — C ABI over the application layer [implemented — dtn-ffi (Phase 19); desktop shell dtn-shell (Phase 20); Android JNI shell (Phase 21); iOS Swift shell (Phase 22)]
 
-## Current implementation (Phases 1-29)
+## Current implementation (Phases 1-31)
 
 ```
 +--------------------------------------------------------+
@@ -263,11 +263,33 @@ channel:
   runs inside TLS, exercised by live loopback tests with freshly
   generated self-signed certificates.
 
-Honest scope: well-known-port TLS discovery and client-certificate
-(mutual TLS) authentication are future work; the layer is consumed
-programmatically — daemon/CLI wiring of TLS contacts is the next
-step. Bundle-layer authentication (BPSec over the keyring) remains
-the application-level identity check.
+Honest scope: well-known-port TLS discovery is future work; the
+layer is consumed programmatically — daemon/CLI wiring of TLS
+contacts landed in Phase 30 and mutual TLS client certificates in
+Phase 31. Bundle-layer authentication (BPSec over the keyring)
+remains the application-level identity check.
+
+### Mutual TLS client certificates (Phase 31)
+
+The TLS channel now authenticates BOTH ends with pinned
+certificates. On the accept side,
+`TlsServerSetup::from_pem_with_client_auth(chain_pem, key_pem,
+client_pins)` installs `PinnedClientVerifier` (rustls
+ClientCertVerifier): client auth is mandatory and only client
+certificates whose leaf DER matches one of the pinned SHA-256
+fingerprints are accepted — a missing or unpinned client
+certificate fails the handshake closed. On the dial side,
+`TlsClientSetup::pinned_with_client_cert(...)` /
+`from_pin_with_client_cert(...)` present a client certificate
+chain + key while still pinning the server certificate (Phase 29
+verifier unchanged). The daemon exposes both directions:
+`TlsServerPem::client_pins` (pin specs decoded with
+`tls_pin_from_spec`) and `TlsPeerPin::client_cert_pem +
+client_key_pem`; the CLI flags are `--tls-client-pin` (repeatable),
+`--tls-client-cert` and `--tls-client-key`. Honest scope: an
+automated CA / certificate issuance flow remains future work —
+operators pin certificate fingerprints out of band, as with the
+keyring.
 
 ### Generic transport adapters (dtn-transport)
 
@@ -603,4 +625,5 @@ fetched by the operator.
 - Done: Phase 28 multi-segment transfers over the RFC 9174 TCPCLv4 session — `Session::send_bundle_chunked` ("Predictable Message Sizing" segmentation), SDNV data-length XFER_SEGMENT framing and full receiver-side segment-grammar enforcement + reassembly; docs/tcpclv4.md; workspace 0.27.0.
 - Done: Phase 29 TLS session security (RFC 9174 §4.4) — dtn-tcpcl::v4_tls (cargo feature "tls"; rustls accept/dial setups, TOFU certificate-pin verifier with full TLS signature verification, pre-contact-header TLS handshake, Session-over-TLS incl. chunked transfers; CI runs tcpcl tests + clippy with the feature), docs/tcpclv4.md, workspace 0.28.0.
 - Done: Phase 30 daemon/CLI wiring of TLS contacts (RFC 9174 §4.4) — DaemonConfig::tls_server (accept side) and DaemonConfig::tls_client (pinned dial side via dtn_daemon::tls_pin_from_spec), stream-generic exchange_v4* functions, --tls-cert/--tls-key/--tls-pin/--tls-name CLI flags, fail-closed without the feature; docs/tcpclv4.md; workspace 0.29.0.
-- Next: client-certificate (mutual TLS) authentication, full SGP4 propagation and automated TLE feed fetching, a network-wide management plane, background sync services and push notifications on the mobile shells.
+- Done: Phase 31 mutual TLS client certificates (RFC 9174 §4.4 client auth) — dtn-tcpcl::v4_tls from_pem_with_client_auth (mandatory pinned client-cert accept side) + pinned_with_client_cert / from_pin_with_client_cert (presenting dial side); dtn-daemon TlsServerPem::client_pins + TlsPeerPin client cert/key; CLI --tls-client-pin/--tls-client-cert/--tls-client-key; docs/tcpclv4.md; workspace 0.30.0.
+- Next: full SGP4 propagation and automated TLE feed fetching, a network-wide management plane, background sync services and push notifications on the mobile shells.
