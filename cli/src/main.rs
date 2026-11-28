@@ -343,6 +343,25 @@ fn main() {
             let tls_key = args.iter().position(|a| a == "--tls-key").and_then(|i| args.get(i + 1));
             let tls_pin = args.iter().position(|a| a == "--tls-pin").and_then(|i| args.get(i + 1));
             let tls_name = args.iter().position(|a| a == "--tls-name").and_then(|i| args.get(i + 1));
+            // Phase 31: mutual TLS. --tls-client-pin (repeatable) pins
+            // the CLIENT certificates this daemon accepts (accept
+            // side); --tls-client-cert + --tls-client-key present OUR
+            // client certificate to servers with mandatory client
+            // auth (dial side).
+            let tls_client_pins: Vec<String> = args
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.as_str() == "--tls-client-pin")
+                .filter_map(|(i, _)| args.get(i + 1).cloned())
+                .collect();
+            let tls_client_cert = args.iter().position(|a| a == "--tls-client-cert")
+                .and_then(|i| args.get(i + 1)).cloned();
+            let tls_client_key = args.iter().position(|a| a == "--tls-client-key")
+                .and_then(|i| args.get(i + 1)).cloned();
+            if tls_client_cert.is_some() != tls_client_key.is_some() {
+                eprintln!("error: --tls-client-cert and --tls-client-key must be given together");
+                std::process::exit(2);
+            }
             let tls_server = match (tls_cert, tls_key) {
                 (Some(c), Some(k)) => {
                     let cert_chain_pem = std::fs::read_to_string(c).unwrap_or_else(|e| {
@@ -353,7 +372,11 @@ fn main() {
                         eprintln!("error: cannot read TLS key {k}: {e}");
                         std::process::exit(2);
                     });
-                    Some(dtn_daemon::TlsServerPem { cert_chain_pem, key_pem })
+                    Some(dtn_daemon::TlsServerPem {
+                        cert_chain_pem,
+                        key_pem,
+                        client_pins: tls_client_pins,
+                    })
                 }
                 (Some(_), None) | (None, Some(_)) => {
                     eprintln!("error: --tls-cert and --tls-key must be given together");
@@ -365,6 +388,8 @@ fn main() {
                 Some(p) => Some(dtn_daemon::TlsPeerPin {
                     pin_spec: p.clone(),
                     server_name: tls_name.map(String::from).unwrap_or_else(|| "localhost".into()),
+                    client_cert_pem: tls_client_cert,
+                    client_key_pem: tls_client_key,
                 }),
                 None if tls_name.is_some() => {
                     eprintln!("error: --tls-name requires --tls-pin");
@@ -949,7 +974,7 @@ usage:
   dtn-link chat poll
   dtn-link chat list [alias|eid]
   dtn-link forward <dtn://peer> [strategy]
-  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem | --tls-pin hex|@pem --tls-name host]
+  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem]]
   dtn-link verify <pubkey-hex>   (bundle bytes on stdin)
   dtn-link keyring wot add-root|list|introduce|record|untrust
   dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]

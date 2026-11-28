@@ -40,6 +40,13 @@
 //! and outgoing contacts dial TLS with a pinned peer certificate;
 //! a TLS config on a binary built without the feature fails closed.
 //!
+//! Mutual TLS (Phase 31): the accept side can require a client
+//! certificate (TlsServerPem::client_pins — pinned SHA-256 leaf
+//! fingerprints, mandatory client auth), and the dial side can
+//! present a client certificate (TlsPeerPin::client_cert_pem +
+//! client_key_pem) to such servers. A missing or unpinned client
+//! certificate fails the handshake closed.
+//!
 //! Honest scope: hello-key TOFU learning is TCPCL-lite only; TLS
 //! contacts are authenticated at the transport level by the
 //! certificate pin and at the bundle level by BPSec. A rotation
@@ -106,6 +113,10 @@ pub struct DaemonConfig {
 pub struct TlsServerPem {
     pub cert_chain_pem: String,
     pub key_pem: String,
+    /// Phase 31: pin specs of the client certificates this daemon
+    /// accepts (mutual TLS) — 64 hex characters or "@cert.pem" each,
+    /// decoded with tls_pin_from_spec. Empty = no client auth.
+    pub client_pins: Vec<String>,
 }
 
 /// Dial-side TLS configuration: the pin of the peer certificate —
@@ -116,6 +127,10 @@ pub struct TlsServerPem {
 pub struct TlsPeerPin {
     pub pin_spec: String,
     pub server_name: String,
+    /// Phase 31: PEM client certificate chain (+ key) presented to
+    /// servers with mandatory client authentication (mutual TLS).
+    pub client_cert_pem: Option<String>,
+    pub client_key_pem: Option<String>,
 }
 
 /// Per-node security context: trusted keys + signing identity.
@@ -510,6 +525,28 @@ pub fn tls_pin_from_spec(spec: &str) -> Result<[u8; 32], String> {
     }
 }
 
+/// Phase 31: build the dial-side TLS setup — pinned server
+/// certificate, plus an optional client certificate chain + key for
+/// servers with mandatory client authentication (mutual TLS). A
+/// one-sided cert/key pair fails closed.
+#[cfg(feature = "tls")]
+fn tls_client_setup(
+    pin: [u8; 32],
+    server_name: &str,
+    client_cert_pem: Option<&str>,
+    client_key_pem: Option<&str>,
+) -> Result<TlsClientSetup, dtn_tcpcl::v4_tls::TlsError> {
+    match (client_cert_pem, client_key_pem) {
+        (Some(cert), Some(key)) => {
+            TlsClientSetup::from_pin_with_client_cert(pin, server_name, cert, key)
+        }
+        (Some(_), None) | (None, Some(_)) => Err(dtn_tcpcl::v4_tls::TlsError::Config(
+            "client certificate requires both cert and key PEM",
+        )),
+        (None, None) => TlsClientSetup::from_pin(pin, server_name),
+    }
+}
+
 /// Phase 30: serve one accepted stream as a TLS-wrapped TCPCLv4
 /// contact (accept side). Logging mirrors the plain contact path.
 #[cfg(feature = "tls")]
@@ -667,21 +704,49 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
     };
     #[cfg(feature = "tls")]
     let tls_server_opt: TlsServerOpt = match &cfg.tls_server {
-        Some(pem) => match TlsServerSetup::from_pem(&pem.cert_chain_pem, &pem.key_pem) {
-            Ok(s) => Some(Arc::new(s)),
-            Err(e) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("TLS server setup failed: {e}"),
-                ));
+        Some(pem) => {
+            let mut client_pins = Vec::new();
+            for spec in &pem.client_pins {
+                match tls_pin_from_spec(spec) {
+                    Ok(p) => client_pins.push(p),
+                    Err(e) => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("TLS client pin {spec}: {e}"),
+                        ));
+                    }
+                }
             }
-        },
+            let setup = if client_pins.is_empty() {
+                TlsServerSetup::from_pem(&pem.cert_chain_pem, &pem.key_pem)
+            } else {
+                TlsServerSetup::from_pem_with_client_auth(
+                    &pem.cert_chain_pem,
+                    &pem.key_pem,
+                    &client_pins,
+                )
+            };
+            match setup {
+                Ok(s) => Some(Arc::new(s)),
+                Err(e) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("TLS server setup failed: {e}"),
+                    ));
+                }
+            }
+        }
         None => None,
     };
     #[cfg(feature = "tls")]
     let tls_client_opt: TlsClientOpt = match &cfg.tls_client {
         Some(pin) => match tls_pin_from_spec(&pin.pin_spec) {
-            Ok(p) => match TlsClientSetup::from_pin(p, &pin.server_name) {
+            Ok(p) => match tls_client_setup(
+                p,
+                &pin.server_name,
+                pin.client_cert_pem.as_deref(),
+                pin.client_key_pem.as_deref(),
+            ) {
                 Ok(s) => Some(Arc::new(s)),
                 Err(e) => {
                     return Err(std::io::Error::new(
@@ -1466,5 +1531,79 @@ mod tls_tests {
         assert_eq!(tls_pin_from_spec(&hex).unwrap(), pin);
         assert!(tls_pin_from_spec("zz").is_err());
         assert!(tls_pin_from_spec("").is_err());
+    }
+
+    #[test]
+    fn tls_mutual_auth_contact_round_trip() {
+        let (server_pem, server_key) = test_cert();
+        let (client_pem, client_key) = test_cert();
+        let server_setup = Arc::new(
+            TlsServerSetup::from_pem_with_client_auth(
+                &server_pem,
+                &server_key,
+                &[cert_pin(&client_pem).unwrap()],
+            )
+            .unwrap(),
+        );
+        let client_setup = TlsClientSetup::pinned_with_client_cert(
+            &server_pem,
+            "localhost",
+            &client_pem,
+            &client_key,
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            let node = Arc::new(Mutex::new(
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            node.lock()
+                .unwrap()
+                .send(Eid::ipn(1, 0), b"mtls reply".to_vec(), 3600)
+                .unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let tls = server_setup.upgrade(stream).unwrap();
+            exchange_v4_counted(&node, None, tls, false).unwrap()
+        });
+
+        let node_a = Arc::new(Mutex::new(
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"mtls request".to_vec(), 3600)
+            .unwrap();
+        let stream = TcpStream::connect(addr).unwrap();
+        let tls = client_setup.upgrade(stream).unwrap();
+        let (_, counts) = exchange_v4_counted(&node_a, None, tls, true).unwrap();
+        assert_eq!(counts.sent, 1);
+        assert_eq!(counts.received, 1);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn tls_client_setup_requires_cert_and_key_together() {
+        let (server_pem, _) = test_cert();
+        let (_, client_key) = test_cert();
+        // key without cert fails closed at the config level
+        assert!(tls_client_setup(
+            cert_pin(&server_pem).unwrap(),
+            "localhost",
+            None,
+            Some(client_key.as_str())
+        )
+        .is_err());
+        // both present builds a working setup
+        let (cpem, ckem) = test_cert();
+        assert!(tls_client_setup(
+            cert_pin(&server_pem).unwrap(),
+            "localhost",
+            Some(cpem.as_str()),
+            Some(ckem.as_str())
+        )
+        .is_ok());
     }
 }
