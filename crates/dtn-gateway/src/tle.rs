@@ -3,9 +3,11 @@
 //!
 //! A TLE is the published orbital state of a satellite (mean motion,
 //! inclination, RAAN, eccentricity, epoch phase). This module parses
-//! two-line element sets, propagates the orbit with a deterministic
-//! near-circular Kepler model and predicts the ground passes over a
-//! station, producing exactly the contact windows dtn-gateway's
+//! two-line element sets, propagates the orbit with an eccentric
+//! Kepler model (exactly solved Kepler's equation) plus the secular
+//! J2 regression of the node, argument of perigee and mean anomaly,
+//! and predicts the ground passes over a station, producing exactly
+//! the contact windows dtn-gateway's
 //! [`SatelliteGateway`](crate::satellite::SatelliteGateway) already
 //! knows how to run: unix-second (start, end) windows.
 //!
@@ -21,17 +23,19 @@
 //! }
 //! ```
 //!
-//! Honest scope: this is a mean-element propagator for near-circular
-//! orbits. It is not full SGP4: the drag term (B*), the second and
-//! third derivative elements and the secular J2 regression of the
-//! node are not applied, and a pass shorter than the 15-second scan
-//! step can be missed. For a ~400 km circular orbit the model keeps
-//! the pass schedule well within a minute of the real window over a
-//! few days from the element epoch, which is what a contact plan
-//! needs; for precision operations, regenerate the plan from a fresh
-//! TLE. Near-circularity is validated: element sets with
-//! eccentricity > 0.05 are rejected rather than silently
-//! mispredicted.
+//! Honest scope: this is a mean-element propagator. Kepler's equation
+//! is solved exactly (element sets validated up to eccentricity 0.25)
+//! and the secular J2 regression of the node, the argument of perigee
+//! and the mean anomaly is applied, but it is not full SGP4: the drag
+//! term (B*), the deep-space (SDP4) resonance terms and the
+//! short-periodic corrections are not applied, and a pass shorter
+//! than the 15-second scan step can be missed. For a ~400 km LEO
+//! orbit the model keeps the pass schedule well within a minute of
+//! the real window over a few days from the element epoch, which is
+//! what a contact plan needs; for precision operations, regenerate
+//! the plan from a fresh TLE (see `tle_feed` for automated
+//! fetching). Element sets with eccentricity > 0.25 are rejected
+//! rather than silently mispredicted.
 
 use crate::{ContactPlan, PlannedContact};
 use std::f64::consts::PI;
@@ -43,6 +47,10 @@ const DEG: f64 = PI / 180.0;
 /// by the search (documented honest scope); typical LEO passes are
 /// hundreds of seconds long.
 const COARSE_STEP_S: f64 = 15.0;
+/// Earth equatorial radius (km) for the secular J2 corrections.
+const EARTH_EQUATORIAL_RADIUS_KM: f64 = 6_378.137;
+/// Earth's second zonal gravity harmonic (dimensionless).
+const J2_EARTH: f64 = 1.082_626_68e-3;
 
 /// A parsed NORAD two-line element set.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,7 +71,7 @@ pub struct Tle {
     pub mean_anomaly_deg: f64,
     /// Mean motion, revolutions per day.
     pub mean_motion_rev_per_day: f64,
-    /// Orbital eccentricity (validated small; near-circular model).
+    /// Orbital eccentricity (validated; Kepler-solved up to 0.25).
     pub eccentricity: f64,
 }
 
@@ -167,10 +175,11 @@ impl Tle {
                 "mean motion {mean_motion} rev/day is outside the supported range [1.0, 22.0]"
             ));
         }
-        if eccentricity > 0.05 {
+        if eccentricity > 0.25 {
             return Err(format!(
-                "eccentricity {eccentricity}: this module models near-circular orbits (max 0.05)"
+                "eccentricity {eccentricity}: this module validates orbits up to e = 0.25"
             ));
+        }
         }
 
         // Name: the line above the first element line, when it is
@@ -214,6 +223,29 @@ impl Tle {
     pub fn period_s(&self) -> f64 {
         86_400.0 / self.mean_motion_rev_per_day
     }
+
+    /// Age of the element set in seconds (now minus the epoch;
+    /// negative for element sets dated in the future).
+    pub fn epoch_age_s(&self) -> f64 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        now - self.epoch_unix
+    }
+
+    /// Secular J2 regression of the ascending node in degrees per day
+    /// (negative = westward). A sun-synchronous orbit is tuned to
+    /// regress eastward at roughly +0.99 deg/day to follow the sun.
+    pub fn raan_regression_deg_day(&self) -> f64 {
+        let a = self.semi_major_axis_km();
+        let p = a * (1.0 - self.eccentricity * self.eccentricity);
+        let n = self.mean_motion_rad_s();
+        let ci = (self.inclination_deg * DEG).cos();
+        let re2 = EARTH_EQUATORIAL_RADIUS_KM * EARTH_EQUATORIAL_RADIUS_KM;
+        let fac = 1.5 * J2_EARTH * re2 / (p * p) * n;
+        -fac * ci * 86_400.0 / DEG
+    }
 }
 
 impl std::fmt::Display for Tle {
@@ -229,6 +261,23 @@ impl std::fmt::Display for Tle {
             self.mean_motion_rev_per_day
         )
     }
+}
+
+/// Solve Kepler's equation for the eccentric anomaly (E = M for a
+/// circular orbit; Newton-Raphson with fast convergence for e < 0.8,
+/// and the parser caps eccentricity at 0.25).
+fn eccentric_anomaly(mean_anomaly: f64, e: f64) -> f64 {
+    let two_pi = 2.0 * PI;
+    let m = mean_anomaly.rem_euclid(two_pi);
+    let mut en = m;
+    for _ in 0..16 {
+        let step = (en - e * en.sin() - m) / (1.0 - e * en.cos());
+        en -= step;
+        if step.abs() < 1e-13 {
+            break;
+        }
+    }
+    en
 }
 
 /// A ground station and the geometry of an acceptable pass.
@@ -338,21 +387,32 @@ impl Predictor {
     fn sat_ecef(&self, unix: f64) -> [f64; 3] {
         let dt = unix - self.tle.epoch_unix;
         let n = self.tle.mean_motion_rad_s();
-        // Circular orbit: describe the position by the argument of
-        // latitude; for a near-circular orbit the true anomaly
-        // approximates the mean anomaly, so the phase is
-        // argp + M0 + n*dt.
-        let u0 = (self.tle.arg_perigee_deg + self.tle.mean_anomaly_deg) * DEG + n * dt;
-        let i = self.tle.inclination_deg * DEG;
-        let raan = self.tle.raan_deg * DEG;
+        // Secular J2 corrections (mean-element rates): the node
+        // regresses, the argument of perigee precesses and the mean
+        // anomaly runs slightly fast of the Keplerian rate.
+        let e = self.tle.eccentricity;
         let a = self.tle.semi_major_axis_km();
-        let (su, cu) = (u0.sin(), u0.cos());
+        let p = a * (1.0 - e * e);
+        let i = self.tle.inclination_deg * DEG;
         let (si, ci) = (i.sin(), i.cos());
+        let re2 = EARTH_EQUATORIAL_RADIUS_KM * EARTH_EQUATORIAL_RADIUS_KM;
+        let j2fac = 1.5 * J2_EARTH * re2 / (p * p) * n;
+        let raan = self.tle.raan_deg * DEG - j2fac * ci * dt;
+        let argp = self.tle.arg_perigee_deg * DEG + 0.5 * j2fac * (5.0 * ci * ci - 1.0) * dt;
+        let m = self.tle.mean_anomaly_deg * DEG
+            + (n + j2fac * (1.0 - e * e).sqrt() * (1.0 - 1.5 * si * si)) * dt;
+        // Kepler's equation: mean -> eccentric -> true anomaly, and
+        // the radius from the orbit equation.
+        let en = eccentric_anomaly(m, e);
+        let nu = ((1.0 - e * e).sqrt() * en.sin()).atan2(en.cos() - e);
+        let r = a * (1.0 - e * en.cos());
+        // Perifocal -> ECI by the (regressing) node and inclination.
+        let u = argp + nu;
+        let (su, cu) = (u.sin(), u.cos());
         let (sO, cO) = (raan.sin(), raan.cos());
-        // Perifocal -> ECI
-        let x = a * (cO * cu - sO * su * ci);
-        let y = a * (sO * cu + cO * su * ci);
-        let z = a * (su * si);
+        let x = r * (cO * cu - sO * su * ci);
+        let y = r * (sO * cu + cO * su * ci);
+        let z = r * (su * si);
         // ECI -> ECEF by the earth rotation angle
         let th = Self::gmst_rad(unix);
         let (st, ct) = (th.sin(), th.cos());
@@ -535,9 +595,9 @@ mod tests {
         let bad_mm = "1 25544U 98067A   24300.51782528  .00016717  00000+0  30777-3 0  9993\n\
                       2 25544  51.6400 208.9163 0006317  69.9862 290.2588 AB.49660025472736\n";
         assert!(Tle::parse(bad_mm).is_err());
-        // Too eccentric for the near-circular model.
+        // Too eccentric for the validated Kepler model (e <= 0.25).
         let bad_ecc = "1 99123U 20001A   24300.51782528  .00016717  00000+0  30777-3 0  9993\n\
-                       2 99123  51.6400 208.9163 1200000  69.9862 290.2588 15.49660025472736\n";
+                       2 99123  51.6400 208.9163 3000000  69.9862 290.2588 15.49660025472736\n";
         assert!(Tle::parse(bad_ecc).is_err());
         // Junk epoch.
         let bad_epoch = "1 25544U 98067A   24300.51782828x  .00016717  00000+0  30777-3 0  9993\n\
@@ -730,6 +790,81 @@ mod tests {
             assert!(e.is_finite(), "elevation must never be NaN/inf at {t}");
             assert!((-90.0..=90.0).contains(&e));
         }
+    }
+
+    #[test]
+    fn kepler_solver_round_trips_eccentric_anomaly() {
+        for e in [0.0, 0.05, 0.1, 0.2, 0.25] {
+            for &en in &[0.1_f64, 1.0, 2.5, 4.0, 6.2] {
+                let m = en - e * en.sin();
+                let solved = eccentric_anomaly(m, e);
+                assert!(
+                    (solved - en).abs() < 1e-9,
+                    "e={e} E={en}: solver returned {solved}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn eccentric_orbit_spans_perigee_and_apogee() {
+        let tle = Tle {
+            name: Some("Molniya-lite".into()),
+            norad_id: 40200,
+            epoch_unix: 1_730_000_000.0,
+            inclination_deg: 63.4,
+            raan_deg: 0.0,
+            arg_perigee_deg: 270.0,
+            mean_anomaly_deg: 0.0,
+            mean_motion_rev_per_day: 12.0,
+            eccentricity: 0.1,
+        };
+        let a = tle.semi_major_axis_km();
+        let p = Predictor::new(&tle, &GroundStation::new(50.0, 10.0)).unwrap();
+        let period = tle.period_s();
+        let mut min_r = f64::MAX;
+        let mut max_r = f64::MIN;
+        let steps = 2_000;
+        for k in 0..steps {
+            let t = tle.epoch_unix + period * (k as f64) / (steps as f64);
+            let s = p.sat_ecef(t);
+            let r = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+            min_r = min_r.min(r);
+            max_r = max_r.max(r);
+        }
+        assert!(
+            (min_r - a * 0.9).abs() < 2.0,
+            "perigee radius {min_r} should be a(1-e) = {}",
+            a * 0.9
+        );
+        assert!(
+            (max_r - a * 1.1).abs() < 2.0,
+            "apogee radius {max_r} should be a(1+e) = {}",
+            a * 1.1
+        );
+    }
+
+    #[test]
+    fn sun_synchronous_orbit_regresses_near_one_degree_per_day() {
+        let tle = synthetic("SunSync", 40123, 97.8, 14.58);
+        let rate = tle.raan_regression_deg_day();
+        assert!(
+            (0.85..1.10).contains(&rate),
+            "sun-synchronous elements must regress ~0.99 deg/day eastward, got {rate}"
+        );
+        // Prograde low orbits regress westward.
+        let pro = synthetic("LEO", 40124, 51.6, 15.5);
+        assert!(pro.raan_regression_deg_day() < 0.0);
+    }
+
+    #[test]
+    fn eccentricity_up_to_a_quarter_is_accepted() {
+        let text = "1 99123U 20001A   24300.51782528  .00016717  00000+0  30777-3 0  9993\n\
+                    2 99123  51.6400 208.9163 2500000  69.9862 290.2588 15.49660025472736\n";
+        let tle = Tle::parse(text).unwrap();
+        assert!((tle.eccentricity - 0.25).abs() < 1e-12);
+        let too_ecc = text.replace("2500000", "3000000");
+        assert!(Tle::parse(&too_ecc).is_err());
     }
 
     #[test]

@@ -26,3 +26,4 @@ rusqlite.workspace = true
 
 [features]
 tls = ["dtn-daemon/tls"]
+fetch = ["dtn-gateway/fetch"]

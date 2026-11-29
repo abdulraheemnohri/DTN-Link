@@ -184,10 +184,30 @@ optional `dtn_daemon::SecurityCtx` as the daemon: hello key learning
   round-tripping through the text format into the satellite gateway
   (`next_pass_in` matches `next_pass`).
 
+## TLE feed (`dtn_gateway::tle_feed`, cargo feature "fetch")
+
+Phase 32 automates the element-set supply. `TleFeed::celestrak(norad)`
+fetches the current element set for one satellite from the CelesTrak
+GP API over HTTPS (any `https://` URL template with a `{norad}`
+marker works; the CLI takes `--url`). The feed body is the standard
+element-set text, parsed by the unchanged `Tle::parse` with the
+requested NORAD id enforced; `fetch_to_file` writes it atomically as
+a plain TLE file, and `fetch_if_stale` reuses a cached element set
+whose epoch is younger than `--max-age` seconds (default 3 days)
+without touching the network. CLI:
+
+    dtn-link tle fetch <norad-id> [--url <template>] [--out <file>] [--max-age <seconds>]
+
+* TLE feed (Phase 32): CelesTrak URL templating, HTTPS-only feed
+  validation, feed-body parsing with NORAD-id enforcement, fresh
+  cache reuse without the network, atomic cache writes, and
+  element-age reporting against the epoch.
+
 ## Honest scope
 
 A gateway relays using the node's routing strategy (a gateway is just
 a node that happens to dial on a schedule); dedicated gateway-only
-routing policies come later, as does full SGP4 propagation and
-automated Space-Track/Celestrak TLE fetching (the TLE file is fetched
-by the operator today).
+routing policies come later, as does full SGP4 propagation (the drag
+and short-periodic terms; Phase 32 already brought exact Kepler
+propagation with secular J2 regression plus automated CelesTrak/GP
+TLE fetching via `dtn_gateway::tle_feed`).

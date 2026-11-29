@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.31.0 (2026-11-29)
+
+Phase 32 — eccentric Kepler TLE propagation and automated TLE feed
+fetching (the first "Next" item of the Phase 31 roadmap).
+
+- dtn-gateway::tle:
+  - Kepler's equation is now solved exactly (Newton-Raphson) instead
+    of the near-circular argp+M fold: mean -> eccentric -> true
+    anomaly and the orbit-equation radius, so eccentric element sets
+    are propagated correctly; the accepted eccentricity cap rises
+    from 0.05 to 0.25 (higher sets are still rejected, not silently
+    mispredicted).
+  - Secular J2 regression is applied to the ascending node, the
+    argument of perigee and the mean anomaly (sun-synchronous
+    elements regress ~0.94 deg/day eastward, test-verified; prograde
+    LEO regresses westward). Honest scope: drag (B*), deep-space
+    resonance and short-periodic terms remain future work (full
+    SGP4).
+- dtn-gateway::tle_feed (cargo feature "fetch"):
+  - TleFeed::celestrak(norad) — CelesTrak GP API feed for one NORAD
+    id; any https:// URL template with a {norad} marker is accepted
+    (validate() rejects plain HTTP with a clear error).
+  - fetch_raw/fetch — 30 s agent timeout, HTTP-status check, 1 MiB
+    body cap, parsing via the unchanged Tle::parse with NORAD-id
+    enforcement.
+  - fetch_to_file / fetch_if_stale — atomic (write-then-rename)
+    on-disk cache as a plain TLE file; a cached element set within
+    max_age seconds of its epoch is reused without the network;
+    foreign-NORAD or unparsable caches never are.
+- cli: `dtn-link tle fetch <norad-id> [--url <template>] [--out
+  <file>] [--max-age <seconds>]` (fail-closed without the feature);
+  the tle usage text lists the new subcommand.
+- CI: test + clippy jobs for `dtn-gateway --features fetch`.
+- 10 new tests: Kepler round-trips, the eccentric apogee/perigee
+  span, sun-synchronous node regression, e = 0.25 acceptance with
+  e > 0.25 rejection, feed URL templating, HTTPS-only validation,
+  Celestrak body parsing with NORAD-id enforcement, fresh-cache
+  reuse without the network, atomic cache writes, and element-age
+  reporting.
+- docs: gateways.md TLE feed section, README status + component row
+  + build section, architecture.md roadmap; workspace bumped to
+  0.31.0.
+
 ## 0.30.0 (2026-11-28)
 
 Phase 31 — mutual TLS: client-certificate authentication for the

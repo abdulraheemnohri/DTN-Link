@@ -28,3 +28,7 @@ jobs:
         run: cargo test -p dtn-daemon --features tls
       - name: Clippy (daemon TLS wiring)
         run: cargo clippy -p dtn-daemon --all-targets --features tls -- -D warnings
+      - name: Tests (gateway TLE feed feature)
+        run: cargo test -p dtn-gateway --features fetch
+      - name: Clippy (gateway TLE feed feature)
+        run: cargo clippy -p dtn-gateway --all-targets --features fetch -- -D warnings

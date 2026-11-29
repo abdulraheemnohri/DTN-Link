@@ -10,6 +10,10 @@ dtn-bpv7.workspace = true
 dtn-core.workspace = true
 dtn-daemon.workspace = true
 dtn-diagnostics.workspace = true
+ureq = { workspace = true, optional = true }
+
+[features]
+fetch = ["dep:ureq"]
 
 [dev-dependencies]
 dtn-routing.workspace = true

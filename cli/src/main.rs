@@ -526,13 +526,113 @@ fn main() {
             //   dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]
             let sub = args.get(1).map(String::as_str);
             match sub {
+                #[cfg(feature = "fetch")]
+                Some("fetch") => {
+                    // Phase 32: automated TLE feed fetching.
+                    //
+                    // usage:
+                    //   dtn-link tle fetch <norad-id> [--url <template>]
+                    //     [--out <file>] [--max-age <seconds>]
+                    let norad: u32 = match args.get(2).and_then(|s| s.parse().ok()) {
+                        Some(n) => n,
+                        None => {
+                            eprintln!(
+                                "usage:\n  dtn-link tle fetch <norad-id> [--url <template>] [--out <file>] [--max-age <seconds>]"
+                            );
+                            std::process::exit(2);
+                        }
+                    };
+                    let mut feed = dtn_gateway::tle_feed::TleFeed::celestrak(norad);
+                    let mut out: Option<String> = None;
+                    let mut max_age: u64 = 3 * 86_400;
+                    let mut i = 3;
+                    while i < args.len() {
+                        match args[i].as_str() {
+                            "--url" => {
+                                match args.get(i + 1) {
+                                    Some(u) => {
+                                        feed.url_template = u.clone();
+                                        i += 2;
+                                    }
+                                    None => {
+                                        eprintln!("error: --url needs a value");
+                                        std::process::exit(2);
+                                    }
+                                }
+                            }
+                            "--out" => {
+                                match args.get(i + 1) {
+                                    Some(o) => {
+                                        out = Some(o.clone());
+                                        i += 2;
+                                    }
+                                    None => {
+                                        eprintln!("error: --out needs a value");
+                                        std::process::exit(2);
+                                    }
+                                }
+                            }
+                            "--max-age" => {
+                                match args.get(i + 1).and_then(|s| s.parse::<u64>().ok()) {
+                                    Some(v) => {
+                                        max_age = v;
+                                        i += 2;
+                                    }
+                                    None => {
+                                        eprintln!("error: --max-age must be a number of seconds");
+                                        std::process::exit(2);
+                                    }
+                                }
+                            }
+                            other => {
+                                eprintln!("error: unknown tle fetch option {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    feed.validate().unwrap_or_else(|e| {
+                        eprintln!("invalid TLE feed configuration: {e}");
+                        std::process::exit(2);
+                    });
+                    let tle = match &out {
+                        Some(path) => feed
+                            .fetch_if_stale(std::path::Path::new(path), max_age)
+                            .unwrap_or_else(|e| {
+                                eprintln!("TLE fetch failed: {e}");
+                                std::process::exit(1);
+                            }),
+                        None => feed.fetch().unwrap_or_else(|e| {
+                            eprintln!("TLE fetch failed: {e}");
+                            std::process::exit(1);
+                        }),
+                    };
+                    println!("{tle}");
+                    println!(
+                        "Orbit: altitude ~{:.0} km, period ~{:.1} min, element age ~{:.1} h",
+                        tle.altitude_km(),
+                        tle.period_s() / 60.0,
+                        tle.epoch_age_s() / 3_600.0
+                    );
+                    if let Some(path) = &out {
+                        println!(
+                            "Element set saved to {path} (usable by: dtn-link tle passes {path} <lat> <lon>)"
+                        );
+                    }
+                }
+                #[cfg(not(feature = "fetch"))]
+                Some("fetch") => {
+                    eprintln!(
+                        "dtn-link was built without the 'fetch' feature; rebuild with: cargo build -p dtn-link-cli --features fetch",
+                    );
+                    std::process::exit(2);
+                }
                 Some("passes") | Some("plan") => {
                     let plan_mode = sub == Some("plan");
                     // offsets: file lat lon [addr] [min-elev] [hours]
                     let (elev_i, hours_i) = if plan_mode { (6, 7) } else { (5, 6) };
                     if (plan_mode && args.len() < 6) || (!plan_mode && args.len() < 5) {
                         eprintln!(
-                            "usage:\n  dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]\n  dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]"
+                            "usage:\n  dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]\n  dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]\n  dtn-link tle fetch <norad-id> [--url <template>] [--out <file>] [--max-age <seconds>]"
                         );
                         std::process::exit(2);
                     }
@@ -617,7 +717,7 @@ fn main() {
                 }
                 _ => {
                     eprintln!(
-                        "usage:\n  dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]\n  dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]"
+                        "usage:\n  dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]\n  dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]\n  dtn-link tle fetch <norad-id> [--url <template>] [--out <file>] [--max-age <seconds>]"
                     );
                     std::process::exit(2);
                 }

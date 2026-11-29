@@ -33,6 +33,9 @@ pub mod internet;
 pub mod satellite;
 pub mod tle;
 
+#[cfg(feature = "fetch")]
+pub mod tle_feed;
+
 use dtn_bpv7::Eid;
 use dtn_core::Node;
 use dtn_daemon::SecurityCtx;

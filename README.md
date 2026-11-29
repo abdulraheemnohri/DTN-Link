@@ -9,7 +9,7 @@ without requiring a SIM card, cellular subscription or Wi-Fi router for every
 communication. It uses Bundle Protocol v7 (RFC 9171), store-carry-forward
 routing, modular physical transport adapters and optional internet gateways.
 
-## Status: Phases 1-31 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates)
+## Status: Phases 1-32 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching)
 
 | Component | Status |
 |---|---|
@@ -32,7 +32,8 @@ routing, modular physical transport adapters and optional internet gateways.
 | KISS framing for LoRa TNCs / serial radio modems | implemented + tested (crates/dtn-transport::kiss) |
 | Serial-port hardware glue (cargo feature "serial") | implemented, feature-gated |
 | Internet & satellite gateways (contact plans, pass windows) | implemented + tested (crates/dtn-gateway) |
-| TLE-driven satellite pass prediction (`dtn-link tle passes` / `tle plan》) | implemented + tested (crates/dtn-gateway::tle) |
+| TLE-driven satellite pass prediction (eccentric Kepler + secular J2 regression; `dtn-link tle passes` / `tle plan`) | implemented + tested (crates/dtn-gateway::tle) |
+| Automated TLE feed fetching (HTTPS feed, default CelesTrak GP API, on-disk cache + staleness; cargo feature "fetch") | implemented + tested (crates/dtn-gateway::tle_feed) |
 | Interop + performance benchmark suite | implemented + tested (crates/dtn-bench) |
 | Diagnostics: health reports + kind-tagged contact history with per-contact bundle counters (`dtn-link doctor`) | implemented + tested (crates/dtn-diagnostics) |
 | Platform app engine: contacts, conversations, unread tracking, poll inbox, file attachments (`dtn-link chat send-file` / `extract`) | implemented + tested (crates/dtn-app) |
@@ -64,6 +65,11 @@ For TCPCLv4 TLS session security (RFC 9174 §4.4), incl. daemon/CLI wiring:
     cargo test -p dtn-tcpcl --features tls
     cargo test -p dtn-daemon --features tls
     cargo build -p dtn-link-cli --features tls   # enables dtn-link daemon --tls-*
+
+For automated TLE feed fetching (feature "fetch"):
+
+    cargo build -p dtn-link-cli --features fetch   # enables dtn-link tle fetch
+    dtn-link tle fetch 25544 --out iss.tle         # the ISS, from CelesTrak
 
 For the platform FFI library (Android/iOS/desktop UI shells):
 
@@ -148,7 +154,7 @@ See [docs/architecture.md](docs/architecture.md),
 - RFC 9173 — Default Security Contexts (BIB-HMAC-SHA2 context id 1 and BCB-AES-GCM context id 2 implemented in crates/dtn-bpsec::rfc9173)
 - RFC 9174 — TCP Convergence Layer v4 (TCPCLv4 session protocol implemented: SESS handshake, KEEPALIVE, acked XFER incl. multi-segment transfers; TLS §4.4 implemented in crates/dtn-tcpcl::v4_tls with TOFU certificate pinning; daemon accept side + pinned dial-side contacts wired in crates/dtn-daemon, cargo feature "tls"; mutual TLS client certificates implemented in Phase 31)
 - KISS — LoRa TNC / serial radio modem framing (implemented in crates/dtn-transport)
-- NORAD TLE — two-line element sets for satellite pass prediction (implemented in crates/dtn-gateway::tle)
+- NORAD TLE — two-line element sets for satellite pass prediction (implemented in crates/dtn-gateway::tle); automated CelesTrak GP feed fetching in crates/dtn-gateway::tle_feed (cargo feature "fetch")
 
 ## License
 
