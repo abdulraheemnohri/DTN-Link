@@ -896,6 +896,9 @@ fn main() {
             //   dtn-link federation show  <plan-file> [regions-file]
             //   dtn-link federation route <plan-file> <regions-file> <eid>
             //   dtn-link federation sweep <plan-file> <regions-file> [--insecure]
+  dtn-link manage publish <collector-eid> [lifetime-seconds]
+  dtn-link manage collect
+  dtn-link manage show [max-age-seconds]
             let sub = args.get(1).map(String::as_str);
             let plan_file = match sub {
                 Some("show") => args.get(2),
@@ -1055,7 +1058,83 @@ fn main() {
                 }
             }
         }
-        Some("version") => println!("dtn-link 0.26.0 (BPv7, TCPCLv4, BPSec, web-of-trust, gateways, TLE pass prediction, federation, diagnostics, app layer, attachments, receipts, FFI)"),
+        Some("manage") => match args.get(1).map(String::as_str) {
+            Some("publish") => {
+                if args.len() < 3 {
+                    eprintln!("usage: dtn-link manage publish <collector-eid> [lifetime]");
+                    std::process::exit(2);
+                }
+                let dest = parse_cli_eid(&args[2]);
+                let lifetime: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(86400);
+                let node = Node::open(1, &db_path(), Strategy::Epidemic).expect("failed to open node");
+                let log_path = dtn_home().join("contacts.db");
+                let log = dtn_diagnostics::ContactLog::open(&log_path).ok();
+                let now = unix_now();
+                let snap = dtn_management::NodeSnapshot::scan_node(&node, log.as_ref(), now, 3600)
+                    .expect("management scan failed");
+                let b = node.send(dest, snap.encode(), lifetime).expect("send failed");
+                println!(
+                    "Published snapshot ({} metrics, {} bytes) -> {} seq={}",
+                    snap.metrics.len(),
+                    b.encode().len(),
+                    b.primary.destination,
+                    b.primary.creation_ts.1
+                );
+            }
+            Some("collect") => {
+                let node = Node::open(1, &db_path(), Strategy::Epidemic).expect("failed to open node");
+                let inv_path = dtn_home().join("mgmt.db");
+                let inv = dtn_management::Inventory::open(&inv_path).expect("failed to open management inventory");
+                let now = unix_now();
+                let rows = node.store.pending_for(&node.eid().as_uri()).expect("store read failed");
+                let mut accepted = 0usize;
+                let mut stale = 0usize;
+                let mut skipped = 0usize;
+                for r in rows {
+                    let Ok(b) = Bundle::decode(&r.data) else { continue };
+                    let Some(payload) = b.payload() else { continue };
+                    if !payload.starts_with(dtn_management::MAGIC) {
+                        skipped += 1;
+                        continue;
+                    }
+                    match dtn_management::NodeSnapshot::decode(payload) {
+                        Ok(snap) => {
+                            if inv.ingest(&snap, now).unwrap_or(false) {
+                                accepted += 1;
+                            } else {
+                                stale += 1;
+                            }
+                            node.store.mark_delivered(&r.id()).ok();
+                        }
+                        Err(e) => {
+                            eprintln!("skipping malformed management snapshot from {}: {e}", b.primary.source_node);
+                            skipped += 1;
+                        }
+                    }
+                }
+                println!("Collected: accepted={accepted} stale-ignored={stale} skipped={skipped}");
+            }
+            Some("show") => {
+                let max_age: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(86400);
+                let inv_path = dtn_home().join("mgmt.db");
+                if !inv_path.exists() {
+                    println!("No management inventory yet — run 'dtn-link manage collect' on the collector node.");
+                } else {
+                    let inv = dtn_management::Inventory::open(&inv_path).expect("failed to open management inventory");
+                    print!("{}", inv.render_text(unix_now(), max_age));
+                }
+            }
+            _ => {
+                eprintln!(
+                    "usage:
+  dtn-link manage publish <collector-eid> [lifetime-seconds]
+  dtn-link manage collect
+  dtn-link manage show [max-age-seconds]"
+                );
+                std::process::exit(2);
+            }
+        }
+                Some("version") => println!("dtn-link 0.32.0 (BPv7, TCPCLv4, BPSec, web-of-trust, gateways, TLE pass prediction, federation, diagnostics, app layer, attachments, receipts, FFI, network management plane)"),
         _ => {
             eprintln!(
                 "dtn-link — decentralized DTN communication

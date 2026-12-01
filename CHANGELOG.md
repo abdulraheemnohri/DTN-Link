@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.32.0 (2026-12-01)
+
+Phase 33 — network-wide management plane (the second "Next" item of
+the Phase 32 roadmap).
+
+- New crate dtn-management:
+  - DTNM1 snapshot wire format: [magic "DTNM1"][u16 BE eid
+    length][eid UTF-8][u64 BE reported-at][u16 BE metric count][per
+    metric: u16 BE key length][key UTF-8][u64 BE value]; strict
+    decode (exact lengths, no trailing bytes, bounded EID/keys, at
+    most 64 metrics, duplicate metric keys rejected).
+  - NodeSnapshot::scan_node builds a snapshot from the real node:
+    HealthReport totals (stored/delivered/pending/expired/expiring/
+    corrupt/store-bytes) plus ContactLog aggregates (contacts,
+    successful contacts, bundles sent/received).
+  - Inventory: SQLite collector database keyed by node EID;
+    monotonic ingest (only a strictly newer reported_at replaces a
+    row), nodes()/stale_ids()/totals() aggregation and a text
+    rendering for the CLI.
+- dtn-link CLI:
+  - "manage publish <collector-eid> [lifetime]" — scan the local node
+    and send the DTNM1 snapshot as a store-carry-forward bundle.
+  - "manage collect" — drain the collector's pending inbox, ingest
+    every DTNM1 payload into mgmt.db (malformed payloads are
+    reported and skipped, never guessed).
+  - "manage show [max-age-seconds]" — render the network inventory
+    with per-node freshness ([STALE] flags) and network-wide totals.
+- docs/management.md; README status/component rows; workspace 0.32.0.
+
+Honest scope: snapshots travel as ordinary bundles under whatever
+routing the network runs; collection happens when "manage collect"
+runs (by hand or from a timer), not from a long-running management
+service. Snapshots are unauthenticated at the collector — sign them
+with BPSec BIB when attribution matters.
+
 ## 0.31.0 (2026-11-29)
 
 Phase 32 — eccentric Kepler TLE propagation and automated TLE feed

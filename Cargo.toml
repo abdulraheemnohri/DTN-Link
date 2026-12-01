@@ -15,13 +15,14 @@ members = [
     "crates/dtn-federation",
     "crates/dtn-bench",
     "crates/dtn-diagnostics",
+    "crates/dtn-management",
     "crates/dtn-app",
     "crates/dtn-ffi",
     "cli",
 ]
 
 [workspace.package]
-version = "0.31.0"
+version = "0.32.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/abdulraheemnohri/DTN-Link"
@@ -41,6 +42,7 @@ dtn-gateway = { path = "crates/dtn-gateway" }
 dtn-federation = { path = "crates/dtn-federation" }
 dtn-bench = { path = "crates/dtn-bench" }
 dtn-diagnostics = { path = "crates/dtn-diagnostics" }
+dtn-management = { path = "crates/dtn-management" }
 dtn-app = { path = "crates/dtn-app" }
 dtn-ffi = { path = "crates/dtn-ffi" }
 ed25519-dalek = "2"

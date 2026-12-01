@@ -1,0 +1,13 @@
+[package]
+name = "dtn-management"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DTN-Link network-wide management plane: DTNM1 snapshots and collector inventory"
+
+[dependencies]
+dtn-bpv7.workspace = true
+dtn-core.workspace = true
+dtn-diagnostics.workspace = true
+dtn-routing.workspace = true
+rusqlite.workspace = true

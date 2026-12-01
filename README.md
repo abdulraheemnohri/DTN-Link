@@ -9,7 +9,7 @@ without requiring a SIM card, cellular subscription or Wi-Fi router for every
 communication. It uses Bundle Protocol v7 (RFC 9171), store-carry-forward
 routing, modular physical transport adapters and optional internet gateways.
 
-## Status: Phases 1-32 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching)
+## Status: Phases 1-33 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane)
 
 | Component | Status |
 |---|---|
@@ -36,6 +36,7 @@ routing, modular physical transport adapters and optional internet gateways.
 | Automated TLE feed fetching (HTTPS feed, default CelesTrak GP API, on-disk cache + staleness; cargo feature "fetch") | implemented + tested (crates/dtn-gateway::tle_feed) |
 | Interop + performance benchmark suite | implemented + tested (crates/dtn-bench) |
 | Diagnostics: health reports + kind-tagged contact history with per-contact bundle counters (`dtn-link doctor`) | implemented + tested (crates/dtn-diagnostics) |
+| Network-wide management plane (DTNM1 snapshots, collector inventory, `dtn-link manage publish/collect/show`) | implemented + tested (crates/dtn-management) |
 | Platform app engine: contacts, conversations, unread tracking, poll inbox, file attachments (`dtn-link chat send-file` / `extract`) | implemented + tested (crates/dtn-app) |
 | Remote read receipts (DTNR1 receipt bundles, bundle-key correlation, ✓read rendering) | implemented + tested (crates/dtn-app::receipts) |
 | C ABI / FFI over the app engine for platform UI shells (`libdtn_ffi` + `dtn_app_ffi.h`) | implemented + tested (crates/dtn-ffi) |
