@@ -1,3 +1,4 @@
+//! reports and contact diagnostics.
 //!
 //! Two surfaces:
 //!   * `HealthReport::scan(&Node, now, soon)` — a store-wide health

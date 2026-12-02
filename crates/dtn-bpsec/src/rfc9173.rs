@@ -1,3 +1,4 @@
+//! dtn-bpsec — RFC 9173 — Default Security Contexts.
 //! Phase 16: the two RFC 9173 context identifiers are now carried on
 //! the wire inside the BPSec block data (the simplified CanonicalBlock
 //! layout of this codebase has no separate context-id field, so the

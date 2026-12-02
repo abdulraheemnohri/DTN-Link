@@ -1,3 +1,4 @@
+//! dtn-app — the platform application layer (Phases 7-9 foundation).
 //!
 //! This crate is the embeddable messaging-app engine that platform
 //! frontends (Android, iOS, Windows, Linux, macOS) build on. It sits on

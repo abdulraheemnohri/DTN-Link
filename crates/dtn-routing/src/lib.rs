@@ -1,3 +1,4 @@
+//! dtn-routing — hybrid routing engine (Phase 2-3).
 //! Three strategies per the DTN-Link master plan:
 //! - Epidemic: forward to every encountered peer (resource-bounded).
 //! - Spray-and-Wait: forward only while copy budget remains.

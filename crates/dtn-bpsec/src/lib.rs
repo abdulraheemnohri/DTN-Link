@@ -1,3 +1,4 @@
+//! dtn-bpsec — bundle security (Phases 5-6, 16).
 //!
 //! BPSec (RFC 9172) security blocks in two families:
 //!

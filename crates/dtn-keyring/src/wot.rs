@@ -1,3 +1,4 @@
+//! dtn-keyring::wot — web-of-trust key introductions (Phase 25).
 //!
 //! A TOFU keyring trusts whatever key first appears for an EID. The
 //! web-of-trust layer answers a different question: "which keys can I

@@ -1,3 +1,4 @@
+//! dtn-link CLI (Phases 1-8 + management + federation + app layer).
 use dtn_bpv7::{Bundle, Eid};
 use dtn_core::Node;
 use dtn_routing::Strategy;

@@ -1,3 +1,4 @@
+//! dtn-daemon — a real TCP DTN node with optional BPSec security.
 //!
 //! Two contact protocols are supported:
 //!   * TCPCL-lite (`exchange`, Phase 4): length-prefixed frames.
