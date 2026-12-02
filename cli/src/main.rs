@@ -1,4 +1,3 @@
-//! dtn-link CLI (Phases 1-8 + management + federation + app layer).
 
 use dtn_bpv7::{Bundle, Eid};
 use dtn_core::Node;
@@ -896,9 +895,6 @@ fn main() {
             //   dtn-link federation show  <plan-file> [regions-file]
             //   dtn-link federation route <plan-file> <regions-file> <eid>
             //   dtn-link federation sweep <plan-file> <regions-file> [--insecure]
-  dtn-link manage publish <collector-eid> [lifetime-seconds]
-  dtn-link manage collect
-  dtn-link manage show [max-age-seconds]
             let sub = args.get(1).map(String::as_str);
             let plan_file = match sub {
                 Some("show") => args.get(2),
