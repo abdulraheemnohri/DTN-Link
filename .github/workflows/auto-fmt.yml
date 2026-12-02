@@ -1,0 +1,33 @@
+# Auto-formats the workspace with rustfmt and commits the result.
+# GITHUB_TOKEN pushes do not re-trigger workflows, so this cannot loop.
+name: Auto Format
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: rustfmt
+        run: cargo fmt --all
+      - name: Commit formatting
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "already formatted"
+          else
+            git add -A
+            git commit -m "style: cargo fmt --all (auto-format bot)"
+            git push
+          fi

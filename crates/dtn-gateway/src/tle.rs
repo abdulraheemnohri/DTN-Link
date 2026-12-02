@@ -201,7 +201,6 @@ impl Tle {
                 "eccentricity {eccentricity}: this module validates orbits up to e = 0.25"
             ));
         }
-        }
 
         let bstar = decode_exponential_field(field(l1, 53, 61, "B* drag term")?)?;
 
@@ -476,8 +475,7 @@ impl Predictor {
             return 90.0;
         }
         let up = self.station.up();
-        let dot =
-            (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / dist;
+        let dot = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / dist;
         dot.clamp(-1.0, 1.0).asin() / DEG
     }
 

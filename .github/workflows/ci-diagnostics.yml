@@ -1,0 +1,43 @@
+# Records full validation output (fmt/clippy/test) on the ci-diagnostics
+# branch so failures can be inspected without interactive log access.
+name: CI Diagnostics
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Validate and record
+        run: |
+          set +e
+          {
+            echo "== cargo fmt --all -- --check =="
+            cargo fmt --all -- --check
+            echo "FMT_EXIT=$?"
+            echo "== cargo clippy --all-targets -- -D warnings =="
+            cargo clippy --all-targets -- -D warnings
+            echo "CLIPPY_EXIT=$?"
+            echo "== cargo test --workspace =="
+            cargo test --workspace
+            echo "TEST_EXIT=$?"
+          } > diag.txt 2>&1 || true
+      - name: Push diagnostics branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B ci-diagnostics
+          git add diag.txt
+          git commit -m "chore: ci diagnostics snapshot"
+          git push -f origin ci-diagnostics
