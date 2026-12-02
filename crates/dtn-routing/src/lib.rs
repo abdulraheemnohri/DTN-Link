@@ -1,4 +1,3 @@
-//! dtn-routing — hybrid routing engine (Phase 2-3).
 //!
 //! Three strategies per the DTN-Link master plan:
 //! - Epidemic: forward to every encountered peer (resource-bounded).
@@ -10,7 +9,7 @@
 use dtn_bpv7::{Bundle, Eid};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Strategy {
     Epidemic,
     SprayWait,
