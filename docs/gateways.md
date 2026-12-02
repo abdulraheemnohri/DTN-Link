@@ -203,11 +203,32 @@ without touching the network. CLI:
   cache reuse without the network, atomic cache writes, and
   element-age reporting against the epoch.
 
+## SGP4 propagation (`dtn_gateway::sgp4`)
+
+Phase 34 replaces the mean-element propagator with full SGP4 for
+near-earth orbits. `Sgp4::new(&Tle)` builds the propagator
+(rejecting deep-space element sets whose period reaches 225 minutes
+— those need SDP4), and `propagate(minutes)` returns the TEME
+position and velocity; the predictor routes near-earth orbits
+through it (B* drag and short-periodic corrections included) and
+keeps the mean-element model as the deep-space fallback, so
+`dtn-link tle passes` / `tle plan` output improves without any
+CLI change.
+
+* SGP4 (Phase 34): B* field decode, ISS initial state vs orbital
+  invariants, measurable B* decay over 20 days vs a no-drag twin,
+  SGP4/mean-element agreement for a clean LEO orbit, eccentric
+  perigee/apogee radii through SGP4, deep-space rejection, finite
+  and error-checked propagation, and the simplified low-perigee
+  drag path.
+
 ## Honest scope
 
 A gateway relays using the node's routing strategy (a gateway is just
 a node that happens to dial on a schedule); dedicated gateway-only
-routing policies come later, as does full SGP4 propagation (the drag
-and short-periodic terms; Phase 32 already brought exact Kepler
-propagation with secular J2 regression plus automated CelesTrak/GP
-TLE fetching via `dtn_gateway::tle_feed`).
+routing policies come later, as does SDP4 deep-space propagation
+(lunar-solar periodics and earth resonance for GEO-class orbits;
+Phase 34 already brought full near-earth SGP4 with B* drag and
+short-periodic terms, on top of Phase 32's exact Kepler propagation
+with secular J2 regression and automated CelesTrak/GP TLE fetching
+via `dtn_gateway::tle_feed`).

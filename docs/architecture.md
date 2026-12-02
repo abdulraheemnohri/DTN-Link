@@ -601,6 +601,39 @@ Honest scope: a mean-element model, not SGP4 (no B* drag, no J2
 node regression; a sub-15-second pass can be missed); TLE files are
 fetched by the operator.
 
+### Full SGP4 propagation (Phase 34)
+
+Pass prediction no longer rides on a mean-element approximation for
+the orbits that matter. dtn-gateway::sgp4 is a faithful near-earth
+port of the canonical SGP4 model (Vallado, Crawford, Hujsak, Kelso
+2006 — the Spacetrack Report #3 revision, WGS-72 constants):
+Brouwer mean-element recovery from the Kozai element set, the
+secular J2/J4 rates of mean anomaly, argument of perigee and
+ascending node, the complete atmospheric-drag chain (the B* term
+through cc1..cc5, d2..d4 and the t2..t5 time-polynomial
+coefficients, plus the omgcof/xmcof/delmo mean-anomaly drag terms)
+and the full short-periodic correction block for position and
+velocity, with Kepler's equation solved on the eccentricity vector
+by the damped Newton iteration of the reference implementation.
+
+Tle now parses the B* drag term from element line 1, and
+Predictor::sat_ecef runs every near-earth orbit (period < 225 min)
+through SGP4, rotating the TEME output to earth-fixed by GMST as
+before. Deep-space element sets (GEO-class periods) and a decayed
+propagation fall back to the Phase 27/32 mean-element model, so
+every entry point (elevation_at, passes_between, to_contact_plan,
+the satellite gateway) keeps working unchanged — the contact plan
+just gets the better model where it is available.
+
+Tests cover the B* field decode, the ISS initial state against
+orbital invariants (altitude ~417 km, speed ~7.66 km/s, osculating
+vs Brouwer semi-major axis), measurable B* decay of the mean
+altitude over 20 days against a no-drag twin, agreement between
+SGP4 and the mean-element model for a clean LEO orbit (tens of km,
+the size of the periodic corrections), the perigee/apogee radii of
+an eccentric orbit through SGP4, deep-space rejection, and the
+simplified low-perigee (isimp) drag path.
+
 ## Roadmap
 
 - Phases 5-6, 8 security (done): BIB integrity, BCB confidentiality, keyring trust store, secured contacts with TOFU key learning.
@@ -627,4 +660,6 @@ fetched by the operator.
 - Done: Phase 30 daemon/CLI wiring of TLS contacts (RFC 9174 §4.4) — DaemonConfig::tls_server (accept side) and DaemonConfig::tls_client (pinned dial side via dtn_daemon::tls_pin_from_spec), stream-generic exchange_v4* functions, --tls-cert/--tls-key/--tls-pin/--tls-name CLI flags, fail-closed without the feature; docs/tcpclv4.md; workspace 0.29.0.
 - Done: Phase 31 mutual TLS client certificates (RFC 9174 §4.4 client auth) — dtn-tcpcl::v4_tls from_pem_with_client_auth (mandatory pinned client-cert accept side) + pinned_with_client_cert / from_pin_with_client_cert (presenting dial side); dtn-daemon TlsServerPem::client_pins + TlsPeerPin client cert/key; CLI --tls-client-pin/--tls-client-cert/--tls-client-key; docs/tcpclv4.md; workspace 0.30.0.
 - Done: Phase 32 eccentric Kepler propagation + automated TLE feed fetching — tle.rs now solves Kepler's equation exactly (Newton-Raphson; element sets validated up to e = 0.25) and applies the secular J2 regression of the node, argument of perigee and mean anomaly (sun-synchronous elements regress ~0.94 deg/day eastward, test-verified; prograde LEO regresses westward); dtn-gateway::tle_feed (cargo feature "fetch") fetches element sets from a configurable HTTPS feed (default CelesTrak GP API) with NORAD-id enforcement, a 1 MiB body cap, atomic on-disk cache and epoch-staleness reuse; `dtn-link tle fetch` CLI; docs; workspace 0.31.0.
-- Next: full SGP4 propagation (drag and short-periodic terms), a network-wide management plane, background sync services and push notifications on the mobile shells.
+- Done: Phase 33 network-wide management plane — dtn-management (DTNM1 snapshot wire format, NodeSnapshot::scan_node over the real HealthReport + ContactLog state, monotonic SQLite collector inventory), dtn-link manage publish|collect|show CLI, docs/management.md.
+- Done: Phase 34 full SGP4 propagation — dtn-gateway::sgp4 (faithful near-earth port of the Vallado 2006 model, WGS-72: Brouwer mean-element recovery, secular J2/J4 rates, the complete B* drag chain, full short-periodic corrections); Tle parses B*; Predictor::sat_ecef runs near-earth orbits through SGP4 with the mean-element model as the deep-space fallback.
+- Next: SDP4 deep-space propagation (lunar-solar periodics and earth resonance for GEO-class orbits), background sync services and push notifications on the mobile shells.

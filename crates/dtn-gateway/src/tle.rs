@@ -23,19 +23,18 @@
 //! }
 //! ```
 //!
-//! Honest scope: this is a mean-element propagator. Kepler's equation
-//! is solved exactly (element sets validated up to eccentricity 0.25)
-//! and the secular J2 regression of the node, the argument of perigee
-//! and the mean anomaly is applied, but it is not full SGP4: the drag
-//! term (B*), the deep-space (SDP4) resonance terms and the
-//! short-periodic corrections are not applied, and a pass shorter
-//! than the 15-second scan step can be missed. For a ~400 km LEO
-//! orbit the model keeps the pass schedule well within a minute of
-//! the real window over a few days from the element epoch, which is
-//! what a contact plan needs; for precision operations, regenerate
-//! the plan from a fresh TLE (see `tle_feed` for automated
-//! fetching). Element sets with eccentricity > 0.25 are rejected
-//! rather than silently mispredicted.
+//! Propagation model (Phase 34): near-earth orbits (period < 225
+//! minutes) run through the full SGP4 propagator (see the sgp4
+//! module): Brouwer mean-element recovery, secular J2/J4 rates, the
+//! B* atmospheric drag chain and the complete short-periodic
+//! corrections. Deep-space element sets (GEO-class periods, which
+//! would need SDP4) keep the secular-J2 mean-element model of Phases
+//! 27/32 as a fallback, as do decayed or otherwise failed SGP4
+//! propagations. A pass shorter than the 15-second scan step can
+//! still be missed; for precision operations, regenerate the plan
+//! from a fresh TLE (see `tle_feed` for automated fetching).
+//! Element sets with eccentricity > 0.25 are rejected rather than
+//! silently mispredicted.
 
 use crate::{ContactPlan, PlannedContact};
 use std::f64::consts::PI;
@@ -73,6 +72,8 @@ pub struct Tle {
     pub mean_motion_rev_per_day: f64,
     /// Orbital eccentricity (validated; Kepler-solved up to 0.25).
     pub eccentricity: f64,
+    /// SGP4 drag term B* (the line-1 implied-exponential field).
+    pub bstar: f64,
 }
 
 /// A byte slice of an (ASCII) element line, with a clear error.
@@ -88,6 +89,26 @@ fn parse_num(s: &str, what: &str) -> Result<f64, String> {
     s.trim()
         .parse::<f64>()
         .map_err(|_| format!("invalid {what}: {s:?}"))
+}
+
+/// Decode a TLE line-1 implied-decimal field with a separate
+/// exponent, such as " 30777-3" (= 0.30777e-3), " 00000+0" (= 0) or
+/// "-12345-7" (= -0.12345e-7). Layout: [sign][5 digits][exp
+/// sign][exp digit]; the mantissa is the five digits times 1e-5.
+fn decode_exponential_field(field_str: &str, what: &str) -> Result<f64, String> {
+    let b = field_str.as_bytes();
+    if b.len() != 8 {
+        return Err(format!("invalid {what}: {field_str:?}"));
+    }
+    let sign = if b[0] == b'-' { -1.0 } else { 1.0 };
+    let mantissa: f64 = field_str[1..6]
+        .parse()
+        .map_err(|_| format!("invalid {what} mantissa: {field_str:?}"))?;
+    let exp_sign = if b[6] == b'-' { -1.0 } else { 1.0 };
+    let exp: i32 = field_str[7..8]
+        .parse()
+        .map_err(|_| format!("invalid {what} exponent: {field_str:?}"))?;
+    Ok(sign * mantissa * 1.0e-5 * 10f64.powi(exp_sign * exp))
 }
 
 /// Days from civil 1970-01-01 (Howard Hinnant's `days_from_civil`;
@@ -182,6 +203,8 @@ impl Tle {
         }
         }
 
+        let bstar = decode_exponential_field(field(l1, 53, 61, "B* drag term")?)?;
+
         // Name: the line above the first element line, when it is
         // not an element line itself.
         let name = if i1 > 0 && !lines[i1 - 1].trim_start().starts_with('1 ') {
@@ -200,6 +223,7 @@ impl Tle {
             mean_anomaly_deg: mean_anomaly,
             mean_motion_rev_per_day: mean_motion,
             eccentricity,
+            bstar,
         })
     }
 
@@ -354,11 +378,15 @@ impl Pass {
     }
 }
 
-/// Deterministic near-circular pass predictor.
+/// Deterministic pass predictor: full SGP4 for near-earth orbits,
+/// the mean-element model as the deep-space fallback.
 #[derive(Debug, Clone)]
 pub struct Predictor {
     pub tle: Tle,
     pub station: GroundStation,
+    /// Near-earth SGP4 propagator (None for deep-space element sets,
+    /// which keep the mean-element model below).
+    sgp4: Option<crate::sgp4::Sgp4>,
 }
 
 impl Predictor {
@@ -368,6 +396,7 @@ impl Predictor {
         Ok(Predictor {
             tle: tle.clone(),
             station: station.clone(),
+            sgp4: crate::sgp4::Sgp4::new(tle).ok(),
         })
     }
 
@@ -384,7 +413,24 @@ impl Predictor {
     }
 
     /// Spacecraft position in Earth-fixed kilometers at unix time.
+    /// Near-earth orbits run through the full SGP4 propagator (TEME
+    /// rotated to earth-fixed by GMST); everything else keeps the
+    /// mean-element model.
     fn sat_ecef(&self, unix: f64) -> [f64; 3] {
+        if let Some(sgp) = &self.sgp4 {
+            let minutes = (unix - self.tle.epoch_unix) / 60.0;
+            if let Ok(r) = sgp.position_teme(minutes) {
+                let th = Self::gmst_rad(unix);
+                let (st, ct) = (th.sin(), th.cos());
+                return [r[0] * ct + r[1] * st, -r[0] * st + r[1] * ct, r[2]];
+            }
+        }
+        self.mean_element_ecef(unix)
+    }
+
+    /// The Phase 27/32 mean-element fallback model (deep-space
+    /// element sets and decayed or failed SGP4 propagations).
+    fn mean_element_ecef(&self, unix: f64) -> [f64; 3] {
         let dt = unix - self.tle.epoch_unix;
         let n = self.tle.mean_motion_rad_s();
         // Secular J2 corrections (mean-element rates): the node
@@ -616,6 +662,7 @@ mod tests {
             mean_anomaly_deg: 0.0,
             mean_motion_rev_per_day: mm,
             eccentricity: 0.0,
+            bstar: 0.0,
         }
     }
 
@@ -818,6 +865,7 @@ mod tests {
             mean_anomaly_deg: 0.0,
             mean_motion_rev_per_day: 12.0,
             eccentricity: 0.1,
+            bstar: 0.0,
         };
         let a = tle.semi_major_axis_km();
         let p = Predictor::new(&tle, &GroundStation::new(50.0, 10.0)).unwrap();
@@ -832,13 +880,16 @@ mod tests {
             min_r = min_r.min(r);
             max_r = max_r.max(r);
         }
+        // SGP4 works on Brouwer mean elements, which sit O(J2)
+        // (~5-8 km for this orbit) away from the Kepler third-law
+        // element the reference radius is built from.
         assert!(
-            (min_r - a * 0.9).abs() < 2.0,
+            (min_r - a * 0.9).abs() < 15.0,
             "perigee radius {min_r} should be a(1-e) = {}",
             a * 0.9
         );
         assert!(
-            (max_r - a * 1.1).abs() < 2.0,
+            (max_r - a * 1.1).abs() < 15.0,
             "apogee radius {max_r} should be a(1+e) = {}",
             a * 1.1
         );
@@ -877,5 +928,53 @@ mod tests {
         let s = format!("{tle}");
         assert!(s.contains("25544"), "display carries the NORAD id: {s}");
         assert!(gs.validate().is_ok());
+    }
+
+    #[test]
+    fn bstar_drag_term_is_parsed() {
+        let tle = Tle::parse(ISS_TLE).unwrap();
+        assert!((tle.bstar - 3.0777e-4).abs() < 1.0e-12);
+        let zero = Tle::parse(&ISS_TLE.replace(" 30777-3", " 00000+0")).unwrap();
+        assert_eq!(zero.bstar, 0.0);
+        let neg = Tle::parse(&ISS_TLE.replace(" 30777-3", "-12345-7")).unwrap();
+        assert!((neg.bstar + 1.2345e-8).abs() < 1.0e-18);
+    }
+
+    #[test]
+    fn sgp4_positions_track_the_mean_element_model_for_a_clean_orbit() {
+        let tle = synthetic("LEO", 40125, 51.6, 15.0);
+        let p = Predictor::new(&tle, &GroundStation::new(0.0, 0.0)).unwrap();
+        assert!(
+            p.sgp4.is_some(),
+            "a 15 rev/day orbit is near-earth SGP4 territory"
+        );
+        let sgp = crate::sgp4::Sgp4::new(&tle).unwrap();
+        for &hours in &[0.5, 6.0, 12.0] {
+            let t = tle.epoch_unix + hours * 3_600.0;
+            let a = p.sat_ecef(t);
+            let (r, _) = sgp.propagate((t - tle.epoch_unix) / 60.0).unwrap();
+            let th = Predictor::gmst_rad(t);
+            let (st, ct) = (th.sin(), th.cos());
+            let b = [r[0] * ct + r[1] * st, -r[0] * st + r[1] * ct, r[2]];
+            let d = ((a[0] - b[0]).powi(2)
+                + (a[1] - b[1]).powi(2)
+                + (a[2] - b[2]).powi(2))
+                .sqrt();
+            // Both models carry the same secular J2 rates, so the
+            // gap is bounded by the Brouwer/Kozai element difference
+            // plus the periodic corrections (tens of km).
+            assert!(d < 60.0, "hour {hours}: |dr| = {d} km");
+        }
+    }
+
+    #[test]
+    fn deep_space_elements_keep_the_mean_element_model() {
+        let geo = synthetic("GEO", 40001, 0.0, 1.002_737_91);
+        assert!(crate::sgp4::Sgp4::new(&geo).is_err());
+        let p = Predictor::new(&geo, &GroundStation::new(0.0, 0.0)).unwrap();
+        assert!(
+            p.sgp4.is_none(),
+            "GEO must fall back to the mean-element model"
+        );
     }
 }

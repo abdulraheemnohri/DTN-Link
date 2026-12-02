@@ -9,7 +9,7 @@ without requiring a SIM card, cellular subscription or Wi-Fi router for every
 communication. It uses Bundle Protocol v7 (RFC 9171), store-carry-forward
 routing, modular physical transport adapters and optional internet gateways.
 
-## Status: Phases 1-33 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane)
+## Status: Phases 1-34 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation)
 
 | Component | Status |
 |---|---|
@@ -32,7 +32,7 @@ routing, modular physical transport adapters and optional internet gateways.
 | KISS framing for LoRa TNCs / serial radio modems | implemented + tested (crates/dtn-transport::kiss) |
 | Serial-port hardware glue (cargo feature "serial") | implemented, feature-gated |
 | Internet & satellite gateways (contact plans, pass windows) | implemented + tested (crates/dtn-gateway) |
-| TLE-driven satellite pass prediction (eccentric Kepler + secular J2 regression; `dtn-link tle passes` / `tle plan`) | implemented + tested (crates/dtn-gateway::tle) |
+| TLE-driven satellite pass prediction (full SGP4 for near-earth orbits: B* drag + short-periodic terms; mean-element fallback for deep space; `dtn-link tle passes` / `tle plan`) | implemented + tested (crates/dtn-gateway::tle, ::sgp4) |
 | Automated TLE feed fetching (HTTPS feed, default CelesTrak GP API, on-disk cache + staleness; cargo feature "fetch") | implemented + tested (crates/dtn-gateway::tle_feed) |
 | Interop + performance benchmark suite | implemented + tested (crates/dtn-bench) |
 | Diagnostics: health reports + kind-tagged contact history with per-contact bundle counters (`dtn-link doctor`) | implemented + tested (crates/dtn-diagnostics) |

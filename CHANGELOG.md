@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.33.0 (2026-12-02)
+
+Phase 34 — full SGP4 propagation for near-earth orbits (the first
+"Next" item of the Phase 33 roadmap).
+
+- New module dtn-gateway::sgp4:
+  - Faithful near-earth SGP4 port (Vallado/Crawford/Hujsak/Kelso
+    2006, the Spacetrack Report #3 revision, WGS-72 constants):
+    Brouwer mean-element recovery (un-Kozai'd mean motion via
+    initl), secular J2/J4 rates of mean anomaly / argument of
+    perigee / ascending node, the complete atmospheric-drag chain
+    (B* through cc1..cc5, d2..d4 and the t2..t5 time-polynomial
+    coefficients, omgcof/xmcof/delmo mean-anomaly drag terms) and
+    the full short-periodic correction block for position and
+    velocity, with Kepler's equation solved on the eccentricity
+    vector by the reference damped Newton iteration.
+  - Errors instead of guesses: non-positive mean motion,
+    out-of-range propagated eccentricity, negative semi-latus
+    rectum and a decayed (below-surface) propagation are hard
+    errors.
+  - Deep-space element sets (period >= 225 min, e.g. GEO) are
+    rejected: SDP4's lunar-solar periodics and earth-resonance
+    terms are not modeled; the predictor keeps the mean-element
+    model for those.
+- dtn-gateway::tle:
+  - Tle now parses the B* drag term (line-1 implied-exponential
+    field, e.g. " 30777-3" -> 3.0777e-4).
+  - Predictor::sat_ecef routes every near-earth orbit through SGP4
+    (TEME rotated to earth-fixed by GMST); deep-space element sets
+    and decayed/failed propagations fall back to the Phase 27/32
+    mean-element model, so elevation_at, passes_between,
+    to_contact_plan and the satellite gateway all run on the better
+    model unchanged.
+- Tests: B* field decode (positive/zero/negative), ISS initial
+  state against orbital invariants (altitude ~417 km, speed
+  ~7.66 km/s, osculating vs Brouwer semi-major axis), measurable
+  B* decay of the mean altitude over 20 days against a no-drag
+  twin, SGP4-vs-mean-element agreement for a clean LEO orbit,
+  perigee/apogee radii of an eccentric orbit through SGP4 (the
+  tolerance now documents the Brouwer-vs-Kepler O(J2) gap),
+  deep-space rejection, finite/error-checked propagation and the
+  simplified low-perigee (isimp) drag path.
+- docs/gateways.md + docs/architecture.md; README status/component
+  row; workspace 0.33.0.
+
+Honest scope: SGP4 near-earth only (no SDP4 yet); TEME is treated
+as ECI (nutation/polar-motion corrections are below the accuracy a
+contact plan needs); the 15-second pass-scan step is unchanged.
+
 ## 0.32.0 (2026-12-01)
 
 Phase 33 — network-wide management plane (the second "Next" item of

@@ -19,6 +19,10 @@
 //!   satellite windows from a real NORAD two-line element set, so a
 //!   ground-station schedule is generated from orbital mechanics
 //!   instead of a hand-maintained file.
+//! * **SGP4 propagation** ([`sgp4`], Phase 34) — the full near-earth
+//!   SGP4 model (Brouwer recovery, J2/J4 secular rates, B* drag,
+//!   short-periodic corrections) behind the predictor's positions;
+//!   deep-space element sets keep the mean-element model.
 //!
 //! Both gateways run the SAME wire protocol as every other DTN-Link
 //! contact (dtn-daemon `exchange`), so a gateway is peer-compatible
@@ -31,6 +35,7 @@
 
 pub mod internet;
 pub mod satellite;
+pub mod sgp4;
 pub mod tle;
 
 #[cfg(feature = "fetch")]
