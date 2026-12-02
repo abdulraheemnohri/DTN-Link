@@ -14,6 +14,8 @@ See [docs/android.md](../../docs/android.md) for the full guide.
 - `app/src/main/java/link/dtn/shell/DtnFfi.kt` — safe handle wrapper
 - `app/src/main/java/link/dtn/shell/Messages.kt` — typed JSON models
 - `app/src/main/java/link/dtn/shell/MainActivity.kt` — the chat UI
+- `app/src/main/java/link/dtn/shell/SyncPolicy.kt` — sync/notification policy (pure Kotlin)
+- `app/src/main/java/link/dtn/shell/BackgroundSync.kt` — alarm-chained background sync + notifications
 - `app/src/test/` — JVM unit tests over the FFI JSON shapes
 
 ## Quick start

@@ -15,6 +15,8 @@ shells/ios/
 ├── Sources/DtnModels/            Message/Conversation models over the flat
 │                                 JSON arrays dtn-ffi emits; malformed input
 │                                 fails closed (throws, never guesses)
+│                                 + SyncPolicy: background sync/notification
+│                                 policy shared with the Android shell
 ├── Sources/DtnShell/
 │   ├── DtnFfi.swift              safe bridge: open/close lifecycle, EID,
 │   │                             send, poll, conversations, history,
@@ -23,9 +25,13 @@ shells/ios/
 │   │                             dtn_app_last_error message; strings
 │   │                             returned by the library are always
 │   │                             released with dtn_string_free
-│   └── ChatController.swift      @MainActor ObservableObject: alias/raw
+│   ├── ChatController.swift      @MainActor ObservableObject: alias/raw
 │                                 recipient resolution, unread badges,
 │                                 status text, startup catch-up poll
+│   └── BackgroundSync.swift      BGAppRefreshTask background refresh:
+│                                 policy-driven scheduling over the real
+│                                 FFI poll, UNUserNotificationCenter
+│                                 summary notifications (Phase 35)
 ├── Tests/DtnShellTests/          XCTest model suite (DtnModels only, runs
 │                                 without the native library)
 ├── Example/ios/Views/            SwiftUI app: ShellApp entry point +
@@ -87,14 +93,35 @@ Mirrors the wrapper policy from the Android shell:
 - `DtnFfi` owns the handle; `deinit` closes, so a leaked handle cannot
   happen; `close()` is idempotent (second call is a no-op).
 
+## Background refresh (Phase 35)
+
+`BackgroundSyncController` (DtnShell) wraps a real poll closure — wire
+it to your live `ChatController`/ `DtnFfi` instance at app startup:
+
+    let sync = BackgroundSyncController(poll: { try chat.pollMessages() })
+    sync.register()          // BGTaskScheduler handler + notification permission
+    sync.onAppBackground()   // when the scene leaves the foreground
+    sync.onAppForeground()   // when it returns
+
+Scheduling follows the shared `SyncPolicy` (30 s foreground / 5 min
+background, exponential failure backoff capped at 30 min); each refresh
+posts at most one summary notification for inbound messages newer than
+the watermark. An integrating app target needs:
+
+- Info.plist `BGTaskSchedulerPermittedIdentifiers` =
+  `link.dtn.shell.sync`
+- Info.plist `UIBackgroundModes` = `fetch`
+
 ## Honest scope
 
 - The suite tests the model/JSON layer; the `DtnFfi` bridge itself needs
   a live native library and an Apple toolchain, so its wire/storage
   behavior underneath is verified by the Rust-side dtn-ffi tests and
   the desktop self test, exactly as for the Android JNI shim.
-- The example is a single-window chat: no attachments, no background
-  sync service, no push notifications, no read receipts.
+- The example is a single-window chat: no attachments and no read
+  receipts. Background refresh and notifications arrived in Phase 35
+  (see above); the Example target still needs the Info.plist keys and
+  the controller wiring listed there.
 - The header copy under `Sources/CDtnFfi/include/` is kept in sync
   manually with `crates/dtn-ffi/include/dtn_app_ffi.h` (same policy as
   the shell's own json.c contract).

@@ -182,6 +182,17 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // The UI polls while visible; the alarm chain is paused.
+        if (this::app.isInitialized) SyncScheduler.onAppForeground(this)
+    }
+
+    override fun onPause() {
+        if (this::app.isInitialized) SyncScheduler.onAppBackground(this)
+        super.onPause()
+    }
+
     override fun onDestroy() {
         if (this::app.isInitialized) app.close()
         super.onDestroy()

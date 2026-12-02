@@ -30,10 +30,25 @@ delivery comes back through `dtn_app_poll_inbox`.
   contact registration, sending (by alias, resolved through
   `dtn_app_resolve_contact`, or by raw `dtn://` / `ipn:` / bare-name
   EID), and a poll that drains the FFI inbox.
+- `app/src/main/java/link/dtn/shell/SyncPolicy.kt` — the pure sync and
+  notification policy (Phase 35): adaptive foreground/background poll
+  intervals with exponential failure backoff, and the notification
+  planner (inbound-only, background-only, watermark-deduped, one
+  summary per sync, whitespace-collapsed preview). No Android or FFI
+  imports, fully JVM-tested, mirrored 1:1 in the iOS shell.
+- `app/src/main/java/link/dtn/shell/BackgroundSync.kt` — the Android
+  glue (Phase 35): an alarm-chained background poll (`SyncScheduler`
+  via `AlarmManager.setAndAllowWhileIdle`, re-armed by every completed
+  sync), the `SyncReceiver`/`BootReceiver` pair (boot re-arms the
+  chain), the notification channel + posting (`Notifier`) and the
+  persisted sync state (watermark, failure count, foreground flag) in
+  SharedPreferences. `MainActivity` pauses the chain in the foreground
+  and re-arms it in `onPause`.
 - `app/src/test/java/.../MessagesTest.kt` — JVM unit tests over the
   real FFI JSON shapes (fresh poll, null bundle_key, unread counts,
-  ordering preservation, conversation model, malformed-JSON failure).
-  Run with `./gradlew :app:testDebugUnitTest`.
+  ordering preservation, conversation model, malformed-JSON failure),
+  plus `SyncPolicyTest.kt` over the Phase 35 scheduling/backoff and
+  notification-planning rules. Run with `./gradlew :app:testDebugUnitTest`.
 
 ## Building the native library
 
@@ -60,11 +75,26 @@ Each app install is its own DTN node (one SQLite store per file under
 transport adapters / daemon / gateway contacts as usual — the shell
 only does app-engine work on a background thread.
 
+## Background sync and notifications (Phase 35)
+
+While the app is backgrounded an alarm chain polls the real FFI inbox
+(`DtnFfi.open` on the same node database the UI uses) at the policy
+cadence: 30 s foreground / 5 min background, doubling backoff from one
+minute to a 30-minute cap on failures. Every sync posts at most one
+summary notification for inbound messages newer than the persisted
+watermark; foregrounded apps never notify and outbound messages never
+notify. Failures never break the chain — the next alarm is always
+scheduled, with backoff.
+
+POST_NOTIFICATIONS is requested by the OS on Android 13+ (denial only
+silences notifications, the sync keeps running);
+RECEIVE_BOOT_COMPLETED re-arms the chain after reboot.
+
 ## Honest scope
 
-- The UI is minimal but functional; nothing is stubbed. Attachments,
-  alerts, notifications and background sync service are future work on
-  the same FFI.
+- The UI is minimal but functional; nothing is stubbed. Attachments and
+  in-app alert surfaces remain future work on the same FFI; background
+  sync and unread notifications arrived in Phase 35 (see above).
 - The JNI shim itself needs a live JVM (device/emulator); it is
   exercised by the app, while the wire/storage behavior underneath is
   covered by the Rust-side dtn-ffi tests and the desktop self test.

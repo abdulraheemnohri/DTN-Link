@@ -9,7 +9,7 @@ without requiring a SIM card, cellular subscription or Wi-Fi router for every
 communication. It uses Bundle Protocol v7 (RFC 9171), store-carry-forward
 routing, modular physical transport adapters and optional internet gateways.
 
-## Status: Phases 1-34 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation)
+## Status: Phases 1-35 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation, mobile background sync + push notifications on the android + ios shells)
 
 | Component | Status |
 |---|---|
@@ -47,6 +47,8 @@ routing, modular physical transport adapters and optional internet gateways.
 | Desktop shell on the FFI (dtn-shell + FFI self test) | implemented + tested (shells/desktop; `make -C shells/desktop test`) |
 | Android shell on the FFI (JNI shim + Kotlin chat app + JVM tests) | implemented + tested (shells/android; `./gradlew :app:testDebugUnitTest`, device UI) |
 | iOS / Swift bridge shell on the dtn-ffi C ABI (SwiftPM bridge + SwiftUI chat app + model tests) | implemented + tested (shells/ios; `swift test`, device app) |
+| Android shell background sync + notifications (alarm-chained FFI poll, unread summary notifications, boot re-arm) | implemented + tested (shells/android; SyncPolicy JVM tests) |
+| iOS shell background sync + notifications (BGAppRefreshTask, policy scheduling, UNUserNotificationCenter) | implemented + tested (shells/ios; SyncPolicy XCTest) |
 | Federation: region map, gateway plans, per-region security policy, sweeps over real gateway contacts, `dtn-link federation` CLI | implemented + tested (crates/dtn-federation) |
 
 ## Build

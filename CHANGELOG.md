@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.34.0 (2026-12-02)
+
+Phase 35 — background sync services and push notifications on the
+mobile shells (the second "Next" item of the Phase 33 roadmap; SDP4
+deep-space propagation remains the other one).
+
+- Shared policy (mirrored 1:1 on both platforms, no Android/FFI/UIKit
+  imports, fully unit-tested):
+  - SyncPolicy — poll cadence 30 s foreground / 5 min background;
+    exponential failure backoff (initial 60 s, doubling, 30 min cap,
+    never below the base cadence); impossible configurations rejected.
+  - SyncPlanner — at most one summary notification per sync: inbound
+    messages only, only while backgrounded, only newer than the
+    persisted watermark (dedupe), whitespace-collapsed 80-char body
+    preview; nextWatermark advances even when nothing notifies, so a
+    foreground poll never suppresses later background alerts.
+- Android shell (link.dtn.shell):
+  - BackgroundSync: one sync = a real DtnFfi.open on the node database
+    + a real poll; success resets the failure counter and advances the
+    watermark, failures schedule the next attempt with backoff. State
+    (watermark, failures, foreground flag) lives in SharedPreferences.
+  - SyncScheduler chains AlarmManager.setAndAllowWhileIdle alarms (no
+    repeating alarm: every completed sync re-arms with the fresh
+    interval); SyncReceiver runs each sync off the main thread via
+    goAsync; BootReceiver re-arms the chain after ACTION_BOOT_COMPLETED.
+  - Notifier: a "New messages" notification channel; one summary
+    notification (count + distinct senders + newest-body preview,
+    BigTextStyle) tapping into MainActivity; a denied POST_NOTIFICATIONS
+    (Android 13+) silences alerts only — the sync keeps running.
+    minSdk 26, so no legacy builder branch.
+  - MainActivity: onPause arms the chain, onResume cancels it (the UI
+    polls while visible).
+  - SyncPolicyTest: JVM tests over interval/backoff math, planner rules
+    (foreground silence, outbound silence, watermark dedupe, batch
+    summary, preview cap/blank) and watermark advancement.
+- iOS shell (DtnModels + DtnShell):
+  - SyncPolicy.swift in DtnModels (pure Foundation, XCTest-covered).
+  - BackgroundSync.swift in DtnShell: BackgroundSyncController wraps a
+    real poll closure — BGAppRefreshTask registration + submission at
+    the policy interval, expiration-aware completion, and one
+    UNUserNotificationCenter summary notification per sync
+    (identifier "dtn.sync.<latest-id>"). UIKit/BackgroundTasks/
+    UserNotifications stay behind canImport(UIKit), so the DtnModels
+    suite still runs without Apple UI frameworks.
+  - The Info.plist keys an integrating app needs are documented in
+    docs/ios.md.
+- docs/android.md + docs/ios.md + shells/android/README.md; README
+  status/component rows; architecture.md roadmap; workspace 0.34.0.
+
+Honest scope: the background sync drives the app-engine poll (delivery
+the store already holds); it does not open new transport contacts —
+bundle exchange still happens through the daemon/adapters/gateway, so
+a background sync surfaces what contacts have carried in. Android
+alarms are inexact under Doze by design (setAndAllowWhileIdle has a
+system-imposed minimum cadence); iOS delivery of BGAppRefresh depends
+on the system budget. Notification permission is user-granted and its
+denial is a silent (not failed) sync.
+
 ## 0.33.0 (2026-12-02)
 
 Phase 34 — full SGP4 propagation for near-earth orbits (the first
