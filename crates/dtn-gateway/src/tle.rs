@@ -1,4 +1,3 @@
-//! TLE-driven pass prediction (Phase 27) — compute real satellite
 //! contact windows from a standard NORAD two-line element set (TLE).
 //!
 //! A TLE is the published orbital state of a satellite (mean motion,
@@ -206,7 +205,7 @@ impl Tle {
 
         // Name: the line above the first element line, when it is
         // not an element line itself.
-        let name = if i1 > 0 && !lines[i1 - 1].trim_start().starts_with('1 ') {
+        let name = if i1 > 0 && !lines[i1 - 1].trim_start().starts_with("1 ") {
             Some(lines[i1 - 1].trim().to_string())
         } else {
             None
