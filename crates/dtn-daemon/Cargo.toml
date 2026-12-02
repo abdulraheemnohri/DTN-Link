@@ -1,4 +1,3 @@
-[package]
 name = "dtn-daemon"
 version.workspace = true
 edition.workspace = true
@@ -13,6 +12,7 @@ dtn-tcpcl.workspace = true
 dtn-storage.workspace = true
 dtn-bpsec.workspace = true
 dtn-keyring.workspace = true
+ed25519-dalek.workspace = true
 dtn-diagnostics.workspace = true
 rusqlite.workspace = true
 

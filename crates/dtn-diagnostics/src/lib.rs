@@ -1,4 +1,3 @@
-//! reports and contact diagnostics.
 //!
 //! Two surfaces:
 //!   * `HealthReport::scan(&Node, now, soon)` — a store-wide health
@@ -314,7 +313,7 @@ impl ContactLog {
              FROM contacts WHERE started_at >= ?1 ORDER BY started_at",
         )?;
         let rows = stmt.query_map(params![since as i64], Self::row_to_record)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        rows.collect::<Result<Vec<_>, _>>()
     }
 
     /// Per-peer aggregates, most recently contacted first.
@@ -345,7 +344,7 @@ impl ContactLog {
                 total_received: r.get::<_, Option<i64>>(5)?.unwrap_or(0) as usize,
             })
         })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        rows.collect::<Result<Vec<_>, _>>()
     }
 }
 

@@ -1,4 +1,3 @@
-//! dtn-daemon — a real TCP DTN node with optional BPSec security.
 //!
 //! Two contact protocols are supported:
 //!   * TCPCL-lite (`exchange`, Phase 4): length-prefixed frames.
@@ -178,6 +177,12 @@ fn log_contact(
     if let Err(e) = log.lock().unwrap().record(&rec) {
         eprintln!("[daemon] contact log write failed: {e}");
     }
+}
+
+/// Bridge a node-layer error into an io error: both transport
+/// error types (FrameError, SessionError) carry an Io variant.
+fn node_io(e: dtn_core::NodeError) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
 }
 
 fn parse_eid(bytes: &[u8]) -> Eid {
@@ -390,14 +395,14 @@ pub fn exchange_counted(
         received: 0,
     };
     if let Some(bytes) = preloaded {
-        if secured_receive(node, sec, &bytes)?.is_some() {
+        if secured_receive(node, sec, &bytes).map_err(node_io)?.is_some() {
             counts.received += 1;
         }
     }
     loop {
         match read_frame(stream) {
             Ok(bytes) => {
-                if secured_receive(node, sec, &bytes)?.is_some() {
+                if secured_receive(node, sec, &bytes).map_err(node_io)?.is_some() {
                     counts.received += 1;
                 }
             }
@@ -452,7 +457,7 @@ pub fn exchange_v4_counted<S: Read + Write>(
         loop {
             match sess.pump()? {
                 Some(Event::Bundle(bytes)) => {
-                    if secured_receive(node, sec, &bytes)?.is_some() {
+                    if secured_receive(node, sec, &bytes).map_err(node_io)?.is_some() {
                         counts.received += 1;
                     }
                 }
@@ -468,7 +473,7 @@ pub fn exchange_v4_counted<S: Read + Write>(
     loop {
         match sess.pump() {
             Ok(Some(Event::Bundle(bytes))) => {
-                if secured_receive(node, sec, &bytes)?.is_some() {
+                if secured_receive(node, sec, &bytes).map_err(node_io)?.is_some() {
                     counts.received += 1;
                 }
             }
