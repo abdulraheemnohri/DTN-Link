@@ -1,4 +1,3 @@
-//!
 //! Three strategies per the DTN-Link master plan:
 //! - Epidemic: forward to every encountered peer (resource-bounded).
 //! - Spray-and-Wait: forward only while copy budget remains.
@@ -11,6 +10,7 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Strategy {
+    #[default]
     Epidemic,
     SprayWait,
     Opportunistic,

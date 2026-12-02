@@ -1,4 +1,3 @@
-//! dtn-bpsec — RFC 9173 — Default Security Contexts.
 //!
 //! Phase 16: the two RFC 9173 context identifiers are now carried on
 //! the wire inside the BPSec block data (the simplified CanonicalBlock
@@ -32,7 +31,7 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 use crate::bcb::{Key, NonceBytes};
-use crate::{BCB_BLOCK_NUMBER, BCB_TYPE_CODE, BIB_BLOCK_NUMBER, BIB_TYPE_CODE};
+use crate::{BCB_BLOCK_NUMBER, BCB_TYPE_CODE, BIB_TYPE_CODE};
 
 /// RFC 9173: BIB-HMAC-SHA2 security context identifier.
 pub const BIB_HMAC_SHA2_CONTEXT_ID: u64 = 1;
@@ -51,7 +50,7 @@ type HmacSha256 = Hmac<Sha256>;
 /// Computes the HMAC-SHA256 tag over the payload bytes (RFC 9173
 /// BIB-HMAC-SHA2 security result, SHA-256 variant, no AAD scope).
 fn hmac_tag(key: &[u8], payload: &[u8]) -> [u8; HMAC_TAG_LEN] {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
+    let mut mac = <HmacSha256 as hmac::Mac>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(payload);
     let out = mac.finalize().into_bytes();
     let mut tag = [0u8; HMAC_TAG_LEN];

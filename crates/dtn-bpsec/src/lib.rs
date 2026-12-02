@@ -1,4 +1,3 @@
-//! dtn-bpsec — bundle security (Phases 5-6, 16).
 //!
 //! BPSec (RFC 9172) security blocks in two families:
 //!
@@ -31,6 +30,10 @@ use ed25519_dalek::VerifyingKey;
 /// RFC 9172: Block Integrity Block type code.
 pub const BIB_TYPE_CODE: u64 = 11;
 pub const BIB_BLOCK_NUMBER: u64 = 2;
+/// BCB type code (RFC 9173 block confidentiality block).
+pub const BCB_TYPE_CODE: u64 = 12;
+/// BCB block number used by this simplified layout.
+pub const BCB_BLOCK_NUMBER: u64 = 3;
 
 /// Adds an integrity block: Ed25519 signature over the payload bytes.
 /// Returns a new bundle (original unchanged). The primary block is not
@@ -77,9 +80,7 @@ pub fn verify_bundle(bundle: &Bundle, key: &VerifyingKey) -> VerifyOutcome {
     }
     let mut sig_bytes = [0u8; 64];
     sig_bytes.copy_from_slice(&bib.data);
-    let Ok(sig) = ed25519_dalek::Signature::from_bytes(&sig_bytes) else {
-        return VerifyOutcome::Invalid;
-    };
+    let sig = ed25519_dalek::Signature::from_bytes(&sig_bytes);
     let payload = bundle.payload().unwrap_or(&[]);
     if NodeIdentity::verify(key, payload, &sig) {
         VerifyOutcome::Valid
