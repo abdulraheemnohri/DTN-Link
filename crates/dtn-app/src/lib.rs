@@ -1,4 +1,3 @@
-//! dtn-app — the platform application layer (Phases 7-9 foundation).
 //!
 //! This crate is the embeddable messaging-app engine that platform
 //! frontends (Android, iOS, Windows, Linux, macOS) build on. It sits on
@@ -295,7 +294,7 @@ impl AppDatabase {
                 peer: r.get(0)?,
                 last_body: r.get(1)?,
                 last_at: r.get::<_, i64>(2)? as u64,
-                unread: r.get::<_, i64>(3)?.unwrap_or(0) as usize,
+                unread: r.get::<_, Option<i64>>(3)?.unwrap_or(0) as usize,
                 total: r.get::<_, i64>(4)? as usize,
             })
         })?;

@@ -1,4 +1,3 @@
-//! dtn-keyring::wot — web-of-trust key introductions (Phase 25).
 //!
 //! A TOFU keyring trusts whatever key first appears for an EID. The
 //! web-of-trust layer answers a different question: "which keys can I
@@ -36,7 +35,7 @@
 //! EID wins) and there is no expiry or trust-value decay yet.
 
 use crate::KeyringVerifyOutcome;
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::path::Path;
@@ -140,7 +139,7 @@ impl Introduction {
         if intro_len == 0 {
             return Err(IntroError::Malformed);
         }
-        let target_idx = i.checked_add(intro_len)? + 2;
+        let target_idx = i.checked_add(intro_len).ok_or(IntroError::Malformed)? + 2;
         if bytes.len() < target_idx {
             return Err(IntroError::Malformed);
         }
@@ -302,7 +301,13 @@ impl WebOfTrust {
             // stamp cannot be correlated or audited.
             return Ok(RecordOutcome::InvalidSignature);
         }
-        if !intro.verify_signature(&introducer_key) {
+        let Ok(key_arr) = <[u8; 32]>::try_from(introducer_key.as_slice()) else {
+            return Ok(RecordOutcome::InvalidSignature);
+        };
+        let Ok(introducer_vk) = VerifyingKey::from_bytes(&key_arr) else {
+            return Ok(RecordOutcome::InvalidSignature);
+        };
+        if !intro.verify_signature(&introducer_vk) {
             return Ok(RecordOutcome::InvalidSignature);
         }
         let depth = introducer_depth + 1;

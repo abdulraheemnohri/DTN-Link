@@ -1,4 +1,3 @@
-//!
 //! Phase 16: the two RFC 9173 context identifiers are now carried on
 //! the wire inside the BPSec block data (the simplified CanonicalBlock
 //! layout of this codebase has no separate context-id field, so the
@@ -114,7 +113,7 @@ pub fn verify_hmac(bundle: &Bundle, key: &[u8]) -> HmacVerifyOutcome {
         _ => return HmacVerifyOutcome::MultipleIntegrityBlocks,
     }
     let bib = bibs[0];
-    if bib.data.len() < 1 {
+    if bib.data.is_empty() {
         return HmacVerifyOutcome::Invalid;
     }
     if bib.data[0] as u64 != BIB_HMAC_SHA2_CONTEXT_ID {
@@ -220,7 +219,7 @@ pub fn decrypt_aes_gcm(bundle: &Bundle, key: &Key) -> Result<Bundle, AesGcmDecry
         _ => return Err(AesGcmDecryptError::MultipleConfidentialityBlocks),
     }
     let bcb = bcbs[0];
-    if bcb.data.len() < 1 {
+    if bcb.data.is_empty() {
         return Err(AesGcmDecryptError::Malformed);
     }
     if bcb.data[0] as u64 != BCB_AES_GCM_CONTEXT_ID {
