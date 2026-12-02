@@ -14,8 +14,8 @@
 //! GCM tag bound to the nonce + key only. Key distribution / key rotation
 //! is out of scope here and will come with the identity/keyring module.
 
+use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
 use dtn_bpv7::Bundle;
-use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead, Nonce};
 
 /// RFC 9172: Block Confidentiality Block type code.
 pub const BCB_TYPE_CODE: u64 = 12;
@@ -73,15 +73,20 @@ pub fn encrypt_bundle(bundle: &Bundle, key: &Key, nonce: &NonceBytes) -> Bundle 
 /// Decrypts the payload of a BCB-carrying bundle, returning a new bundle
 /// with the plaintext payload restored and the BCB removed.
 pub fn decrypt_bundle(bundle: &Bundle, key: &Key) -> Result<Bundle, DecryptError> {
-    let bcbs: Vec<&dtn_bpv7::CanonicalBlock> =
-        bundle.blocks.iter().filter(|b| b.type_code == BCB_TYPE_CODE).collect();
+    let bcbs: Vec<&dtn_bpv7::CanonicalBlock> = bundle
+        .blocks
+        .iter()
+        .filter(|b| b.type_code == BCB_TYPE_CODE)
+        .collect();
     match bcbs.len() {
         0 => return Err(DecryptError::NoConfidentialityBlock),
         1 => {}
         _ => return Err(DecryptError::MultipleConfidentialityBlocks),
     }
     let bcb = bcbs[0];
-    if bcb.data.len() < 12 + 16 { return Err(DecryptError::Malformed); }
+    if bcb.data.len() < 12 + 16 {
+        return Err(DecryptError::Malformed);
+    }
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&bcb.data[..12]);
     let ciphertext = &bcb.data[12..];
@@ -105,7 +110,14 @@ mod tests {
     const KEY: Key = [42u8; 32];
 
     fn plain() -> Bundle {
-        Bundle::new(Eid::dtn("a"), Eid::dtn("b"), b"secret payload".to_vec(), 3600, 1, 1000)
+        Bundle::new(
+            Eid::dtn("a"),
+            Eid::dtn("b"),
+            b"secret payload".to_vec(),
+            3600,
+            1,
+            1000,
+        )
     }
 
     #[test]
@@ -133,7 +145,10 @@ mod tests {
     fn wrong_key_rejected() {
         let e = encrypt_bundle(&plain(), &KEY, &[1u8; 12]);
         let wrong = [43u8; 32];
-        assert_eq!(decrypt_bundle(&e, &wrong), Err(DecryptError::DecryptionFailed));
+        assert_eq!(
+            decrypt_bundle(&e, &wrong),
+            Err(DecryptError::DecryptionFailed)
+        );
     }
 
     #[test]
@@ -142,7 +157,10 @@ mod tests {
         if let Some(p) = e.blocks.iter_mut().find(|b| b.type_code == 1) {
             p.data[0] ^= 0xff;
         }
-        assert_eq!(decrypt_bundle(&e, &KEY), Err(DecryptError::DecryptionFailed));
+        assert_eq!(
+            decrypt_bundle(&e, &KEY),
+            Err(DecryptError::DecryptionFailed)
+        );
     }
 
     #[test]
@@ -151,21 +169,35 @@ mod tests {
         if let Some(bcb) = e.blocks.iter_mut().find(|b| b.type_code == BCB_TYPE_CODE) {
             bcb.data[0] ^= 0xff;
         }
-        assert_eq!(decrypt_bundle(&e, &KEY), Err(DecryptError::DecryptionFailed));
+        assert_eq!(
+            decrypt_bundle(&e, &KEY),
+            Err(DecryptError::DecryptionFailed)
+        );
     }
 
     #[test]
     fn unencrypted_bundle_reports_no_bcb() {
-        assert_eq!(decrypt_bundle(&plain(), &KEY), Err(DecryptError::NoConfidentialityBlock));
+        assert_eq!(
+            decrypt_bundle(&plain(), &KEY),
+            Err(DecryptError::NoConfidentialityBlock)
+        );
         assert!(!is_encrypted(&plain()));
     }
 
     #[test]
     fn multiple_bcbs_rejected() {
         let mut e = encrypt_bundle(&plain(), &KEY, &[1u8; 12]);
-        let bcb = e.blocks.iter().find(|b| b.type_code == BCB_TYPE_CODE).unwrap().clone();
+        let bcb = e
+            .blocks
+            .iter()
+            .find(|b| b.type_code == BCB_TYPE_CODE)
+            .unwrap()
+            .clone();
         e.blocks.push(bcb);
-        assert_eq!(decrypt_bundle(&e, &KEY), Err(DecryptError::MultipleConfidentialityBlocks));
+        assert_eq!(
+            decrypt_bundle(&e, &KEY),
+            Err(DecryptError::MultipleConfidentialityBlocks)
+        );
     }
 
     #[test]

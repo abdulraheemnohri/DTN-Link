@@ -120,7 +120,11 @@ pub extern "system" fn Java_link_dtn_shell_Native_open(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_link_dtn_shell_Native_close(_env: JNIEnv, _thiz: JClass, handle: jlong) {
+pub extern "system" fn Java_link_dtn_shell_Native_close(
+    _env: JNIEnv,
+    _thiz: JClass,
+    handle: jlong,
+) {
     unsafe { crate::dtn_app_close(handle_from_java(handle)) };
 }
 

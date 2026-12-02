@@ -28,7 +28,10 @@ fn codec_bench_roundtrips_and_reports_sane() {
     let r = bench_codec(1024, 100);
     assert_eq!(r.iterations, 100);
     assert!(r.total_bytes > 0, "wire bytes must be counted");
-    assert!(r.ops_per_sec() > 0.0, "a live benchmark must report throughput");
+    assert!(
+        r.ops_per_sec() > 0.0,
+        "a live benchmark must report throughput"
+    );
 }
 
 #[test]
@@ -108,8 +111,16 @@ fn tcpclv4_exchange_two_way_over_tcp() {
     v4_exchange(&node_a, stream, true).unwrap();
     server.join().unwrap();
 
-    assert_eq!(node_a.lock().unwrap().inbox().unwrap().len(), 1, "B's reply must reach A");
-    assert_eq!(node_b.lock().unwrap().inbox().unwrap().len(), 1, "A's request must reach B");
+    assert_eq!(
+        node_a.lock().unwrap().inbox().unwrap().len(),
+        1,
+        "B's reply must reach A"
+    );
+    assert_eq!(
+        node_b.lock().unwrap().inbox().unwrap().len(),
+        1,
+        "A's request must reach B"
+    );
 }
 
 #[test]
@@ -144,7 +155,9 @@ fn signed_and_encrypted_bundle_survives_kiss_contact() {
 
     // The plaintext must never appear on the wire.
     assert!(
-        !wire.windows(plaintext.len()).any(|w| w == plaintext.as_slice()),
+        !wire
+            .windows(plaintext.len())
+            .any(|w| w == plaintext.as_slice()),
         "encrypted bundle must not leak plaintext bytes"
     );
 

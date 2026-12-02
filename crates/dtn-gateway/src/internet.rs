@@ -43,7 +43,10 @@ impl InternetGateway {
     {
         InternetGateway {
             plan: ContactPlan::new(
-                addrs.into_iter().map(crate::PlannedContact::always).collect(),
+                addrs
+                    .into_iter()
+                    .map(crate::PlannedContact::always)
+                    .collect(),
             ),
         }
     }
@@ -53,11 +56,7 @@ impl InternetGateway {
     }
 
     /// Contact every planned peer once, isolating failures.
-    pub fn sweep(
-        &self,
-        node: &Arc<Mutex<Node>>,
-        sec: Option<&SecurityCtx>,
-    ) -> SweepReport {
+    pub fn sweep(&self, node: &Arc<Mutex<Node>>, sec: Option<&SecurityCtx>) -> SweepReport {
         let mut report = SweepReport::default();
         for pc in &self.plan.contacts {
             match contact(node, sec, &pc.addr) {
@@ -94,11 +93,7 @@ impl InternetGateway {
 
 /// A one-shot convenience: contact these internet peers now.
 /// Returns how many peers were successfully contacted.
-pub fn sweep_peers<I, S>(
-    node: &Arc<Mutex<Node>>,
-    sec: Option<&SecurityCtx>,
-    addrs: I,
-) -> usize
+pub fn sweep_peers<I, S>(node: &Arc<Mutex<Node>>, sec: Option<&SecurityCtx>, addrs: I) -> usize
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
@@ -143,13 +138,20 @@ mod tests {
         let (far, addr) = one_shot_listener(2);
         let gw = InternetGateway::peers([format!("127.0.0.1:{}", addr.port())]);
         let local = mem_node(1);
-        local.lock().unwrap().send(Eid::ipn(2, 0), b"to the internet".to_vec(), 3600).unwrap();
+        local
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"to the internet".to_vec(), 3600)
+            .unwrap();
 
         let report = gw.sweep(&local, None);
         assert_eq!(report.contacted(), 1, "peer must be contacted");
         assert!(report.failures.is_empty());
-        assert_eq!(far.lock().unwrap().inbox().unwrap().len(), 1,
-            "bundle must be delivered through the gateway");
+        assert_eq!(
+            far.lock().unwrap().inbox().unwrap().len(),
+            1,
+            "bundle must be delivered through the gateway"
+        );
     }
 
     #[test]
@@ -159,7 +161,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let far = mem_node(2);
-        far.lock().unwrap().send(Eid::ipn(1, 0), b"from the internet".to_vec(), 3600).unwrap();
+        far.lock()
+            .unwrap()
+            .send(Eid::ipn(1, 0), b"from the internet".to_vec(), 3600)
+            .unwrap();
         let srv = far.clone();
         std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
@@ -172,8 +177,14 @@ mod tests {
         let report = gw.sweep(&local, None);
 
         assert_eq!(report.contacted(), 1);
-        assert_eq!(report.successes[0].inbound, 1, "inbound bundle must be counted");
-        assert_eq!(report.successes[0].addr, format!("127.0.0.1:{}", addr.port()));
+        assert_eq!(
+            report.successes[0].inbound, 1,
+            "inbound bundle must be counted"
+        );
+        assert_eq!(
+            report.successes[0].addr,
+            format!("127.0.0.1:{}", addr.port())
+        );
         assert_eq!(local.lock().unwrap().inbox().unwrap().len(), 1);
     }
 
@@ -193,8 +204,15 @@ mod tests {
         let local = mem_node(1);
 
         let report = gw.sweep(&local, None);
-        assert_eq!(report.contacted(), 1, "the live peer must still be contacted");
+        assert_eq!(
+            report.contacted(),
+            1,
+            "the live peer must still be contacted"
+        );
         assert_eq!(report.failures.len(), 1, "the dead peer must be reported");
-        assert!(matches!(report.failures[0].1, crate::GatewayError::Connect(_)));
+        assert!(matches!(
+            report.failures[0].1,
+            crate::GatewayError::Connect(_)
+        ));
     }
 }

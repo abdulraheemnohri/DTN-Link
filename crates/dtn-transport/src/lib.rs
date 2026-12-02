@@ -422,7 +422,8 @@ mod tests {
             let node = mem_node(2);
             let (mut stream, _) = listener.accept().unwrap();
             dtn_daemon::exchange(&node, None, &mut stream).unwrap();
-            tx.send(node.lock().unwrap().inbox().unwrap().len()).unwrap();
+            tx.send(node.lock().unwrap().inbox().unwrap().len())
+                .unwrap();
         });
 
         let client_node = mem_node(1);

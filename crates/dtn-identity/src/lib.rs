@@ -15,33 +15,49 @@ pub struct NodeIdentity {
 
 impl std::fmt::Debug for NodeIdentity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeIdentity").field("eid", &self.eid).finish()
+        f.debug_struct("NodeIdentity")
+            .field("eid", &self.eid)
+            .finish()
     }
 }
 
 impl NodeIdentity {
     pub fn generate(node_number: u64) -> Self {
         let signing = SigningKey::generate(&mut OsRng);
-        NodeIdentity { eid: Eid::ipn(node_number, 0), signing }
+        NodeIdentity {
+            eid: Eid::ipn(node_number, 0),
+            signing,
+        }
     }
 
     pub fn from_seed(node_number: u64, seed: [u8; 32]) -> Self {
-        NodeIdentity { eid: Eid::ipn(node_number, 0), signing: SigningKey::from_bytes(&seed) }
+        NodeIdentity {
+            eid: Eid::ipn(node_number, 0),
+            signing: SigningKey::from_bytes(&seed),
+        }
     }
 
-    pub fn public_key(&self) -> VerifyingKey { self.signing.verifying_key() }
+    pub fn public_key(&self) -> VerifyingKey {
+        self.signing.verifying_key()
+    }
 
     /// The signing key itself (Phase 17): needed to sign a key-rotation
     /// announcement with the OLD identity key before retiring it.
-    pub fn signing_key(&self) -> SigningKey { self.signing.clone() }
+    pub fn signing_key(&self) -> SigningKey {
+        self.signing.clone()
+    }
 
-    pub fn sign(&self, msg: &[u8]) -> Signature { self.signing.sign(msg) }
+    pub fn sign(&self, msg: &[u8]) -> Signature {
+        self.signing.sign(msg)
+    }
 
     pub fn verify(peer_key: &VerifyingKey, msg: &[u8], sig: &Signature) -> bool {
         peer_key.verify(msg, sig).is_ok()
     }
 
-    pub fn seed_bytes(&self) -> [u8; 32] { self.signing.to_bytes() }
+    pub fn seed_bytes(&self) -> [u8; 32] {
+        self.signing.to_bytes()
+    }
 }
 
 #[cfg(test)]

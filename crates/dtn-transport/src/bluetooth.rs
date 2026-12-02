@@ -80,21 +80,12 @@ pub fn open_rfcomm(path: &str, baud: u32) -> std::io::Result<Box<dyn serialport:
     serialport::new(path, baud)
         .timeout(Duration::from_millis(200))
         .open()
-        .map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("rfcomm {path}: {e}"),
-            )
-        })
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("rfcomm {path}: {e}")))
 }
 
 /// One contact exchange over an OS-provided RFCOMM serial device.
 #[cfg(feature = "serial")]
-pub fn contact(
-    node: &Arc<Mutex<Node>>,
-    path: &str,
-    baud: u32,
-) -> Result<Eid, TransportError> {
+pub fn contact(node: &Arc<Mutex<Node>>, path: &str, baud: u32) -> Result<Eid, TransportError> {
     let mut port = open_rfcomm(path, baud)?;
     crate::exchange(node, &mut port)
 }

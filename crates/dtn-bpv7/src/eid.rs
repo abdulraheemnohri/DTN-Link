@@ -10,24 +10,44 @@ pub struct Eid {
 
 impl Eid {
     pub fn dtn(node: &str) -> Self {
-        Eid { scheme: "dtn".into(), ssp: node.to_string() }
+        Eid {
+            scheme: "dtn".into(),
+            ssp: node.to_string(),
+        }
     }
 
-    pub fn dtn_null() -> Self { Eid { scheme: "dtn".into(), ssp: "none".into() } }
+    pub fn dtn_null() -> Self {
+        Eid {
+            scheme: "dtn".into(),
+            ssp: "none".into(),
+        }
+    }
 
     pub fn ipn(node_number: u64, service_number: u64) -> Self {
-        Eid { scheme: "ipn".into(), ssp: format!("{node_number}.{service_number}") }
+        Eid {
+            scheme: "ipn".into(),
+            ssp: format!("{node_number}.{service_number}"),
+        }
     }
 
     pub fn as_uri(&self) -> String {
-        if self.scheme == "ipn" { format!("{}:{}", self.scheme, self.ssp) }
-        else { format!("{}://{}", self.scheme, self.ssp) }
+        if self.scheme == "ipn" {
+            format!("{}:{}", self.scheme, self.ssp)
+        } else {
+            format!("{}://{}", self.scheme, self.ssp)
+        }
     }
 
-    pub fn is_null(&self) -> bool { self.ssp == "none" }
+    pub fn is_null(&self) -> bool {
+        self.ssp == "none"
+    }
 }
 
-impl fmt::Display for Eid { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.as_uri()) } }
+impl fmt::Display for Eid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_uri())
+    }
+}
 
 #[cfg(test)]
 mod tests {

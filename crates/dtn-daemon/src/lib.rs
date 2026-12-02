@@ -216,12 +216,16 @@ fn learn_peer_key(
                                 return true;
                             }
                             Ok(other) => {
-                                eprintln!("[daemon] rotation for {peer_uri} not applied: {other:?}");
+                                eprintln!(
+                                    "[daemon] rotation for {peer_uri} not applied: {other:?}"
+                                );
                             }
                             Err(e) => eprintln!("[daemon] keyring error during rotation: {e}"),
                         }
                     }
-                    Ok(_) => eprintln!("[daemon] rotation announcement does not match the presented key/EID"),
+                    Ok(_) => eprintln!(
+                        "[daemon] rotation announcement does not match the presented key/EID"
+                    ),
                     Err(_) => eprintln!("[daemon] malformed rotation announcement"),
                 }
             }
@@ -256,7 +260,9 @@ fn secured_receive(
     sec: Option<&SecurityCtx>,
     wire: &[u8],
 ) -> Result<Option<Bundle>, dtn_core::NodeError> {
-    let Some(sec) = sec else { return node.lock().unwrap().receive(wire) };
+    let Some(sec) = sec else {
+        return node.lock().unwrap().receive(wire);
+    };
     let Ok(bundle) = Bundle::decode(wire) else {
         // Let Node::receive produce the proper protocol error.
         return node.lock().unwrap().receive(wire);
@@ -264,16 +270,25 @@ fn secured_receive(
     match dtn_keyring::verify_signed_bundle(&bundle, &sec.keyring.lock().unwrap()) {
         Ok(KeyringVerifyOutcome::Valid) => node.lock().unwrap().receive(wire),
         Ok(KeyringVerifyOutcome::Invalid) => {
-            eprintln!("[daemon] REJECTED: bundle from {} has an invalid signature", bundle.primary.source_node.as_uri());
+            eprintln!(
+                "[daemon] REJECTED: bundle from {} has an invalid signature",
+                bundle.primary.source_node.as_uri()
+            );
             Ok(None)
         }
         Ok(KeyringVerifyOutcome::MultipleIntegrityBlocks) => {
-            eprintln!("[daemon] REJECTED: malformed bundle from {} (multiple BIBs)", bundle.primary.source_node.as_uri());
+            eprintln!(
+                "[daemon] REJECTED: malformed bundle from {} (multiple BIBs)",
+                bundle.primary.source_node.as_uri()
+            );
             Ok(None)
         }
         Ok(KeyringVerifyOutcome::UnknownSource) => {
             if sec.enforce_tofu {
-                eprintln!("[daemon] REJECTED: signed bundle from unknown source {} (strict TOFU mode)", bundle.primary.source_node.as_uri());
+                eprintln!(
+                    "[daemon] REJECTED: signed bundle from unknown source {} (strict TOFU mode)",
+                    bundle.primary.source_node.as_uri()
+                );
                 Ok(None)
             } else {
                 eprintln!("[daemon] note: signed bundle from untrusted source {} accepted (TOFU it later or add a key)", bundle.primary.source_node.as_uri());
@@ -351,7 +366,9 @@ pub fn exchange_counted(
                         Err(e) => return Err(e),
                     }
                     if !learn_peer_key(sec, &peer_uri, &key, rotation_frame.as_deref()) {
-                        return Err(FrameError::Protocol("hello key rejected (TOFU enforcement)"));
+                        return Err(FrameError::Protocol(
+                            "hello key rejected (TOFU enforcement)",
+                        ));
                     }
                 }
             }
@@ -476,13 +493,24 @@ pub fn exchange_v4_logged<S: Read + Write>(
     let res = exchange_v4_counted(node, sec, stream, active);
     if let Some(log) = log {
         let log_opt = Some(log.clone());
-        let direction = if active { Direction::Outgoing } else { Direction::Incoming };
+        let direction = if active {
+            Direction::Outgoing
+        } else {
+            Direction::Incoming
+        };
         match &res {
             Ok((peer_eid, counts)) => {
                 log_contact(&log_opt, peer_eid, direction, true, *counts, Kind::Peer);
             }
             Err(_) => {
-                log_contact(&log_opt, "unknown", direction, false, ContactCounts::default(), Kind::Peer);
+                log_contact(
+                    &log_opt,
+                    "unknown",
+                    direction,
+                    false,
+                    ContactCounts::default(),
+                    Kind::Peer,
+                );
             }
         }
     }
@@ -499,7 +527,6 @@ pub fn exchange_v4<S: Read + Write>(
 ) -> Result<String, SessionError> {
     exchange_v4_counted(node, sec, stream, active).map(|(peer_eid, _)| peer_eid)
 }
-
 
 /// Phase 30: decode a TLS pin specification — either 64 hex
 /// characters (the SHA-256 of the peer's leaf certificate DER) or
@@ -560,17 +587,34 @@ fn serve_tls_contact(
     match setup.upgrade(stream) {
         Ok(tls) => match exchange_v4_counted(node, sec, tls, false) {
             Ok((peer, counts)) => {
-                println!("[daemon] TLS contact from {peer}: sent={} received={}", counts.sent, counts.received);
+                println!(
+                    "[daemon] TLS contact from {peer}: sent={} received={}",
+                    counts.sent, counts.received
+                );
                 log_contact(log, &peer, Direction::Incoming, true, counts, Kind::Peer);
             }
             Err(e) => {
                 eprintln!("[daemon] TLS contact failed: {e}");
-                log_contact(log, "unknown", Direction::Incoming, false, ContactCounts::default(), Kind::Peer);
+                log_contact(
+                    log,
+                    "unknown",
+                    Direction::Incoming,
+                    false,
+                    ContactCounts::default(),
+                    Kind::Peer,
+                );
             }
         },
         Err(e) => {
             eprintln!("[daemon] TLS handshake failed: {e}");
-            log_contact(log, "unknown", Direction::Incoming, false, ContactCounts::default(), Kind::Peer);
+            log_contact(
+                log,
+                "unknown",
+                Direction::Incoming,
+                false,
+                ContactCounts::default(),
+                Kind::Peer,
+            );
         }
     }
 }
@@ -588,17 +632,34 @@ fn tls_sync_one(
     match setup.upgrade(stream) {
         Ok(tls) => match exchange_v4_counted(node, sec, tls, true) {
             Ok((peer, counts)) => {
-                println!("[daemon] TLS sync with {peer}: sent={} received={}", counts.sent, counts.received);
+                println!(
+                    "[daemon] TLS sync with {peer}: sent={} received={}",
+                    counts.sent, counts.received
+                );
                 log_contact(log, &peer, Direction::Outgoing, true, counts, Kind::Peer);
             }
             Err(e) => {
                 eprintln!("[daemon] TLS sync failed: {e}");
-                log_contact(log, addr, Direction::Outgoing, false, ContactCounts::default(), Kind::Peer);
+                log_contact(
+                    log,
+                    addr,
+                    Direction::Outgoing,
+                    false,
+                    ContactCounts::default(),
+                    Kind::Peer,
+                );
             }
         },
         Err(e) => {
             eprintln!("[daemon] TLS handshake with {addr} failed: {e}");
-            log_contact(log, addr, Direction::Outgoing, false, ContactCounts::default(), Kind::Peer);
+            log_contact(
+                log,
+                addr,
+                Direction::Outgoing,
+                false,
+                ContactCounts::default(),
+                Kind::Peer,
+            );
         }
     }
 }
@@ -626,12 +687,24 @@ fn serve(
             }
             let mut stream = stream;
             match exchange_counted(&node, res, &mut stream) {
-                Ok((peer, counts)) => {
-                    log_contact(&log, &peer.as_uri(), Direction::Incoming, true, counts, Kind::Peer)
-                }
+                Ok((peer, counts)) => log_contact(
+                    &log,
+                    &peer.as_uri(),
+                    Direction::Incoming,
+                    true,
+                    counts,
+                    Kind::Peer,
+                ),
                 Err(e) => {
                     eprintln!("[daemon] contact failed: {e}");
-                    log_contact(&log, "unknown", Direction::Incoming, false, ContactCounts::default(), Kind::Peer);
+                    log_contact(
+                        &log,
+                        "unknown",
+                        Direction::Incoming,
+                        false,
+                        ContactCounts::default(),
+                        Kind::Peer,
+                    );
                 }
             }
         });
@@ -660,16 +733,35 @@ fn sync_peers(
                     }
                 }
                 match exchange_counted(&node, res, &mut stream) {
-                    Ok((peer, counts)) => {
-                        log_contact(&log, &peer.as_uri(), Direction::Outgoing, true, counts, Kind::Peer)
-                    }
+                    Ok((peer, counts)) => log_contact(
+                        &log,
+                        &peer.as_uri(),
+                        Direction::Outgoing,
+                        true,
+                        counts,
+                        Kind::Peer,
+                    ),
                     Err(e) => {
                         eprintln!("[daemon] sync with {addr} failed: {e}");
-                        log_contact(&log, addr, Direction::Outgoing, false, ContactCounts::default(), Kind::Peer);
+                        log_contact(
+                            &log,
+                            addr,
+                            Direction::Outgoing,
+                            false,
+                            ContactCounts::default(),
+                            Kind::Peer,
+                        );
                     }
                 }
             } else {
-                log_contact(&log, addr, Direction::Outgoing, false, ContactCounts::default(), Kind::Peer);
+                log_contact(
+                    &log,
+                    addr,
+                    Direction::Outgoing,
+                    false,
+                    ContactCounts::default(),
+                    Kind::Peer,
+                );
             }
         }
         std::thread::sleep(interval);
@@ -779,11 +871,26 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
 
     let node = Arc::new(Mutex::new(node));
     let listener = TcpListener::bind(&cfg.listen)?;
-    println!("[daemon] listening on {} (security {}, TOFU enforcement {}, contact log {}, tls {})", cfg.listen,
-        if sec.is_some() { "ON — sign + TOFU key learning + verify" } else { "OFF" },
-        if sec.is_some() && cfg.enforce_tofu { "ON" } else { "OFF" },
+    println!(
+        "[daemon] listening on {} (security {}, TOFU enforcement {}, contact log {}, tls {})",
+        cfg.listen,
+        if sec.is_some() {
+            "ON — sign + TOFU key learning + verify"
+        } else {
+            "OFF"
+        },
+        if sec.is_some() && cfg.enforce_tofu {
+            "ON"
+        } else {
+            "OFF"
+        },
         if contact_log.is_some() { "ON" } else { "OFF" },
-        if tls_server_opt.is_some() || tls_client_opt.is_some() { "ON" } else { "off" });
+        if tls_server_opt.is_some() || tls_client_opt.is_some() {
+            "ON"
+        } else {
+            "off"
+        }
+    );
 
     {
         let sync_node = node.clone();
@@ -791,7 +898,9 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
         let interval = cfg.sync_interval;
         let sec = sec.clone();
         let log = contact_log.clone();
-        std::thread::spawn(move || sync_peers(sync_node, sec, peers, interval, log, tls_client_opt));
+        std::thread::spawn(move || {
+            sync_peers(sync_node, sec, peers, interval, log, tls_client_opt)
+        });
     }
 
     {
@@ -835,8 +944,25 @@ mod tests {
     #[test]
     fn contact_logging_records_outcomes() {
         let log = Some(Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap())));
-        log_contact(&log, "ipn:7.0", Direction::Incoming, true, ContactCounts { sent: 2, received: 1 }, Kind::Peer);
-        log_contact(&log, "127.0.0.1:4556", Direction::Outgoing, false, ContactCounts::default(), Kind::Peer);
+        log_contact(
+            &log,
+            "ipn:7.0",
+            Direction::Incoming,
+            true,
+            ContactCounts {
+                sent: 2,
+                received: 1,
+            },
+            Kind::Peer,
+        );
+        log_contact(
+            &log,
+            "127.0.0.1:4556",
+            Direction::Outgoing,
+            false,
+            ContactCounts::default(),
+            Kind::Peer,
+        );
         let l = log.as_ref().unwrap().lock().unwrap();
         assert_eq!(l.count().unwrap(), 2);
         let peers = l.summary().unwrap();
@@ -853,7 +979,14 @@ mod tests {
     #[test]
     fn contact_logging_none_is_a_noop() {
         let log: Option<Arc<Mutex<ContactLog>>> = None;
-        log_contact(&log, "ipn:7.0", Direction::Incoming, true, ContactCounts::default(), Kind::Peer);
+        log_contact(
+            &log,
+            "ipn:7.0",
+            Direction::Incoming,
+            true,
+            ContactCounts::default(),
+            Kind::Peer,
+        );
     }
 
     #[test]
@@ -865,7 +998,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
             let (mut stream, _) = listener.accept().unwrap();
             exchange(&node, None, &mut stream).unwrap();
             let n = node.lock().unwrap();
@@ -873,8 +1007,13 @@ mod tests {
         });
 
         let client_node = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        client_node.lock().unwrap().send(Eid::ipn(2, 0), b"over the wire".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        client_node
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"over the wire".to_vec(), 3600)
+            .unwrap();
 
         let mut stream = TcpStream::connect(addr).unwrap();
         exchange(&client_node, None, &mut stream).unwrap();
@@ -893,21 +1032,39 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-            node.lock().unwrap().send(Eid::ipn(1, 0), b"reply payload".to_vec(), 3600).unwrap();
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            node.lock()
+                .unwrap()
+                .send(Eid::ipn(1, 0), b"reply payload".to_vec(), 3600)
+                .unwrap();
             let (mut stream, _) = listener.accept().unwrap();
             exchange_counted(&node, None, &mut stream).unwrap()
         });
 
         let client_node = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        client_node.lock().unwrap().send(Eid::ipn(2, 0), b"request payload".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        client_node
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"request payload".to_vec(), 3600)
+            .unwrap();
 
         let mut stream = TcpStream::connect(addr).unwrap();
         let (peer, counts) = exchange_counted(&client_node, None, &mut stream).unwrap();
-        assert!(peer.as_uri().contains("ipn:2.0"), "peer EID comes from the hello");
-        assert_eq!(counts.sent, 1, "the one queued bundle must be counted as sent");
-        assert_eq!(counts.received, 1, "the server's bundle must be counted as received");
+        assert!(
+            peer.as_uri().contains("ipn:2.0"),
+            "peer EID comes from the hello"
+        );
+        assert_eq!(
+            counts.sent, 1,
+            "the one queued bundle must be counted as sent"
+        );
+        assert_eq!(
+            counts.received, 1,
+            "the server's bundle must be counted as received"
+        );
 
         let (_, server_counts) = server.join().unwrap();
         assert_eq!(server_counts.sent, 1);
@@ -924,19 +1081,32 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
             let (mut stream, _) = listener.accept().unwrap();
             exchange_counted(&node, None, &mut stream).unwrap()
         });
 
         let client_node = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        client_node.lock().unwrap().send(Eid::ipn(2, 0), b"logged bundle".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        client_node
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"logged bundle".to_vec(), 3600)
+            .unwrap();
 
         let mut stream = TcpStream::connect(addr).unwrap();
         let (peer, counts) = exchange_counted(&client_node, None, &mut stream).unwrap();
         let log_ref = Some(log.clone());
-        log_contact(&log_ref, &peer.as_uri(), Direction::Outgoing, true, counts, Kind::Peer);
+        log_contact(
+            &log_ref,
+            &peer.as_uri(),
+            Direction::Outgoing,
+            true,
+            counts,
+            Kind::Peer,
+        );
         server.join().unwrap();
 
         let recs = log.lock().unwrap().contacts_since(0).unwrap();
@@ -957,9 +1127,11 @@ mod tests {
         let addr_c = listener_c.local_addr().unwrap();
 
         let node_b = Arc::new(Mutex::new(
-            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
         let node_c = Arc::new(Mutex::new(
-            Node::open(3, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(3, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
 
         let (tx, rx) = mpsc::channel();
         let c_node = node_c.clone();
@@ -976,8 +1148,13 @@ mod tests {
         });
 
         let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        node_a.lock().unwrap().send(Eid::ipn(3, 0), b"hop over tcp".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(3, 0), b"hop over tcp".to_vec(), 3600)
+            .unwrap();
         let mut stream = TcpStream::connect(addr_b).unwrap();
         exchange(&node_a, None, &mut stream).unwrap();
         server_b.join().unwrap();
@@ -999,7 +1176,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
             let (stream, _) = listener.accept().unwrap();
             exchange_v4(&node, None, stream, false).unwrap();
             let n = node.lock().unwrap();
@@ -1007,8 +1185,13 @@ mod tests {
         });
 
         let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        node_a.lock().unwrap().send(Eid::ipn(2, 0), b"tcpclv4 wire".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"tcpclv4 wire".to_vec(), 3600)
+            .unwrap();
         let stream = TcpStream::connect(addr).unwrap();
         exchange_v4(&node_a, None, stream, true).unwrap();
 
@@ -1026,8 +1209,12 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-            node.lock().unwrap().send(Eid::ipn(1, 0), b"from b over v4".to_vec(), 3600).unwrap();
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            node.lock()
+                .unwrap()
+                .send(Eid::ipn(1, 0), b"from b over v4".to_vec(), 3600)
+                .unwrap();
             let (stream, _) = listener.accept().unwrap();
             exchange_v4(&node, None, stream, false).unwrap();
             let n = node.lock().unwrap();
@@ -1035,16 +1222,24 @@ mod tests {
         });
 
         let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        node_a.lock().unwrap().send(Eid::ipn(2, 0), b"from a over v4".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"from a over v4".to_vec(), 3600)
+            .unwrap();
         let stream = TcpStream::connect(addr).unwrap();
         exchange_v4(&node_a, None, stream, true).unwrap();
 
         let delivered = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(delivered, 1, "A's bundle must reach B over TCPCLv4");
         server.join().unwrap();
-        assert_eq!(node_a.lock().unwrap().inbox().unwrap().len(), 1,
-            "B's bundle must reach A over TCPCLv4");
+        assert_eq!(
+            node_a.lock().unwrap().inbox().unwrap().len(),
+            1,
+            "B's bundle must reach A over TCPCLv4"
+        );
     }
 
     #[test]
@@ -1055,15 +1250,24 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-            node.lock().unwrap().send(Eid::ipn(1, 0), b"v4 reply".to_vec(), 3600).unwrap();
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            node.lock()
+                .unwrap()
+                .send(Eid::ipn(1, 0), b"v4 reply".to_vec(), 3600)
+                .unwrap();
             let (stream, _) = listener.accept().unwrap();
             exchange_v4_counted(&node, None, stream, false).unwrap()
         });
 
         let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        node_a.lock().unwrap().send(Eid::ipn(2, 0), b"v4 request".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"v4 request".to_vec(), 3600)
+            .unwrap();
         let stream = TcpStream::connect(addr).unwrap();
         let (peer_eid, counts) = exchange_v4_counted(&node_a, None, stream, true).unwrap();
         assert_eq!(counts.sent, 1);
@@ -1078,11 +1282,16 @@ mod tests {
         let addr2 = listener2.local_addr().unwrap();
         let srv = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
             let (stream, _) = listener2.accept().unwrap();
             exchange_v4(&node, None, stream, false).unwrap();
         });
-        node_a.lock().unwrap().send(Eid::ipn(2, 0), b"v4 logged".to_vec(), 3600).unwrap();
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"v4 logged".to_vec(), 3600)
+            .unwrap();
         let stream = TcpStream::connect(addr2).unwrap();
         let logged = Some(log.clone());
         exchange_v4_logged(&node_a, None, stream, true, logged.as_ref()).unwrap();
@@ -1109,7 +1318,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
             let (mut stream, _) = listener.accept().unwrap();
             exchange(&node, Some(&sec_b2), &mut stream).unwrap();
             let n = node.lock().unwrap();
@@ -1118,10 +1328,15 @@ mod tests {
         });
 
         let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
         let key_a = node_a.lock().unwrap().identity.public_key();
         let sec_a = Arc::new(sec_ctx());
-        node_a.lock().unwrap().send(Eid::ipn(2, 0), b"signed over tcp".to_vec(), 3600).unwrap();
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"signed over tcp".to_vec(), 3600)
+            .unwrap();
 
         let mut stream = TcpStream::connect(addr).unwrap();
         exchange(&node_a, Some(&sec_a), &mut stream).unwrap();
@@ -1130,23 +1345,34 @@ mod tests {
         assert_eq!(inbox.len(), 1);
         // B must have TOFU-learned A's key during hello.
         let kr_b = sec_b.keyring.lock().unwrap();
-        let learned = kr_b.get("ipn:1.0").unwrap().expect("A's key must be learned");
+        let learned = kr_b
+            .get("ipn:1.0")
+            .unwrap()
+            .expect("A's key must be learned");
         assert_eq!(learned, key_a);
         // Delivered bundle must carry a valid BIB under A's key.
-        assert_eq!(dtn_bpsec::verify_bundle(&inbox[0], &key_a), dtn_bpsec::VerifyOutcome::Valid);
+        assert_eq!(
+            dtn_bpsec::verify_bundle(&inbox[0], &key_a),
+            dtn_bpsec::VerifyOutcome::Valid
+        );
         // And A must have learned B's key too.
         drop(kr_b);
         let kr_a = sec_a.keyring.lock().unwrap();
-        assert!(kr_a.get("ipn:2.0").unwrap().is_some(), "B's key must be learned by A");
+        assert!(
+            kr_a.get("ipn:2.0").unwrap().is_some(),
+            "B's key must be learned by A"
+        );
         server.join().unwrap();
     }
 
     #[test]
     fn tampered_signed_bundle_rejected_by_secured_receive() {
         let node_b = Arc::new(Mutex::new(
-            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
         let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
         let key_a = node_a.lock().unwrap().identity.public_key();
 
         let sec_b = sec_ctx();
@@ -1166,15 +1392,21 @@ mod tests {
         }
 
         // Tampered wire: rejected, not stored.
-        assert!(secured_receive(&node_b, Some(&sec_b), &tampered.encode()).unwrap().is_none());
+        assert!(secured_receive(&node_b, Some(&sec_b), &tampered.encode())
+            .unwrap()
+            .is_none());
         assert_eq!(node_b.lock().unwrap().store.count().unwrap(), 0);
 
         // Untampered signed wire: accepted.
-        assert!(secured_receive(&node_b, Some(&sec_b), &signed.encode()).unwrap().is_some());
+        assert!(secured_receive(&node_b, Some(&sec_b), &signed.encode())
+            .unwrap()
+            .is_some());
         assert_eq!(node_b.lock().unwrap().store.count().unwrap(), 1);
 
         // Unsigned bundle: still accepted (policy).
-        assert!(secured_receive(&node_b, Some(&sec_b), &plain.encode()).unwrap().is_some());
+        assert!(secured_receive(&node_b, Some(&sec_b), &plain.encode())
+            .unwrap()
+            .is_some());
     }
 
     // ---- Phase 17: MITM enforcement + signed key rotation ----
@@ -1199,15 +1431,21 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
             let (mut stream, _) = listener.accept().unwrap();
             exchange_counted(&node, Some(&sec_b2), &mut stream)
         });
 
         // The impostor: same EID, DIFFERENT key, no rotation proof.
         let node_imp = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        node_imp.lock().unwrap().send(Eid::ipn(2, 0), b"i am the real node".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_imp
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"i am the real node".to_vec(), 3600)
+            .unwrap();
         let sec_imp = sec_ctx();
 
         let mut stream = TcpStream::connect(addr).unwrap();
@@ -1221,7 +1459,10 @@ mod tests {
         let _ = imp_res;
         // B's keyring must still trust the OLD key.
         let kr_b = sec_b.keyring.lock().unwrap();
-        assert_eq!(kr_b.get("ipn:1.0").unwrap().unwrap(), victim_old.public_key());
+        assert_eq!(
+            kr_b.get("ipn:1.0").unwrap().unwrap(),
+            victim_old.public_key()
+        );
     }
 
     /// With enforcement off (legacy behavior) the same mismatch only
@@ -1247,23 +1488,35 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
             let (mut stream, _) = listener.accept().unwrap();
             exchange_counted(&node, Some(&sec_b2), &mut stream)
         });
 
         let node_imp = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        node_imp.lock().unwrap().send(Eid::ipn(2, 0), b"forged payload".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_imp
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"forged payload".to_vec(), 3600)
+            .unwrap();
         let sec_imp = sec_ctx();
 
         let mut stream = TcpStream::connect(addr).unwrap();
         let imp_res = exchange_counted(&node_imp, Some(&sec_imp), &mut stream);
         let b_res = server.join().unwrap();
 
-        assert!(imp_res.is_ok(), "legacy (non-enforcing) mode completes the contact");
+        assert!(
+            imp_res.is_ok(),
+            "legacy (non-enforcing) mode completes the contact"
+        );
         let (_, b_counts) = b_res.unwrap();
-        assert_eq!(b_counts.received, 0, "the impostor's bundle must be BIB-rejected");
+        assert_eq!(
+            b_counts.received, 0,
+            "the impostor's bundle must be BIB-rejected"
+        );
     }
 
     /// A genuine rotation: the node presents its NEW key plus a
@@ -1292,7 +1545,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
             let (mut stream, _) = listener.accept().unwrap();
             let res = exchange_counted(&node, Some(&sec_b2), &mut stream);
             let inbox = node.lock().unwrap().inbox().unwrap();
@@ -1301,7 +1555,8 @@ mod tests {
 
         // The rotating node: new identity, rotation signed by the old key.
         let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
         node_a.lock().unwrap().identity = new.clone();
         let rotation = dtn_keyring::KeyChange::sign(
             "ipn:1.0",
@@ -1315,18 +1570,32 @@ mod tests {
             enforce_tofu: true,
             pending_rotation: Some(rotation),
         };
-        node_a.lock().unwrap().send(Eid::ipn(2, 0), b"signed by the new key".to_vec(), 3600).unwrap();
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"signed by the new key".to_vec(), 3600)
+            .unwrap();
 
         let mut stream = TcpStream::connect(addr).unwrap();
         let (_, a_counts) = exchange_counted(&node_a, Some(&sec_a), &mut stream).unwrap();
         assert_eq!(a_counts.sent, 1);
 
         let (b_res, inbox) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(b_res.is_ok(), "a validly signed rotation must not fail the contact");
-        assert_eq!(inbox.len(), 1, "the bundle signed by the NEW key must be stored");
+        assert!(
+            b_res.is_ok(),
+            "a validly signed rotation must not fail the contact"
+        );
+        assert_eq!(
+            inbox.len(),
+            1,
+            "the bundle signed by the NEW key must be stored"
+        );
         let kr_b = sec_b.keyring.lock().unwrap();
-        assert_eq!(kr_b.get("ipn:1.0").unwrap().unwrap(), new.public_key(),
-            "the keyring must now trust the new key");
+        assert_eq!(
+            kr_b.get("ipn:1.0").unwrap().unwrap(),
+            new.public_key(),
+            "the keyring must now trust the new key"
+        );
         server.join().ok();
     }
 
@@ -1352,13 +1621,15 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
             let (mut stream, _) = listener.accept().unwrap();
             exchange_counted(&node, Some(&sec_b2), &mut stream)
         });
 
         let node_imp = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
         node_imp.lock().unwrap().identity = new.clone();
         // Signed by the ATTACKER's key, not the trusted old key.
         let forged = dtn_keyring::KeyChange::sign(
@@ -1378,29 +1649,47 @@ mod tests {
         let _imp_res = exchange_counted(&node_imp, Some(&sec_imp), &mut stream);
         let b_res = server.join().unwrap();
 
-        assert!(b_res.is_err(), "a forged rotation must fail the enforced contact");
+        assert!(
+            b_res.is_err(),
+            "a forged rotation must fail the enforced contact"
+        );
         let kr_b = sec_b.keyring.lock().unwrap();
-        assert_eq!(kr_b.get("ipn:1.0").unwrap().unwrap(), old.public_key(),
-            "the trusted key must be untouched");
+        assert_eq!(
+            kr_b.get("ipn:1.0").unwrap().unwrap(),
+            old.public_key(),
+            "the trusted key must be untouched"
+        );
     }
 
     #[test]
     fn strict_mode_drops_unknown_source_bundles() {
         let node_b = Arc::new(Mutex::new(
-            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
         let a = dtn_identity::NodeIdentity::generate(51);
         let b = dtn_bpv7::Bundle::new(a.eid.clone(), Eid::ipn(2, 0), b"hi".to_vec(), 3600, 1, 1);
         let signed = dtn_bpsec::sign_bundle(&b, &a);
 
         // Strict TOFU mode (empty keyring): dropped.
         let sec_strict = sec_ctx();
-        assert!(secured_receive(&node_b, Some(&sec_strict), &signed.encode()).unwrap().is_none(),
-            "strict mode must drop signed bundles from unknown sources");
+        assert!(
+            secured_receive(&node_b, Some(&sec_strict), &signed.encode())
+                .unwrap()
+                .is_none(),
+            "strict mode must drop signed bundles from unknown sources"
+        );
         assert_eq!(node_b.lock().unwrap().store.count().unwrap(), 0);
 
         // Legacy mode still accepts them.
-        let sec_lenient = SecurityCtx { enforce_tofu: false, ..sec_ctx() };
-        assert!(secured_receive(&node_b, Some(&sec_lenient), &signed.encode()).unwrap().is_some());
+        let sec_lenient = SecurityCtx {
+            enforce_tofu: false,
+            ..sec_ctx()
+        };
+        assert!(
+            secured_receive(&node_b, Some(&sec_lenient), &signed.encode())
+                .unwrap()
+                .is_some()
+        );
     }
 }
 
@@ -1412,8 +1701,7 @@ mod tls_tests {
     /// Fresh self-signed certificate for "localhost" (test-only).
     fn test_cert() -> (String, String) {
         let key = rcgen::KeyPair::generate().unwrap();
-        let params =
-            rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
         let cert = params.self_signed(&key).unwrap();
         (cert.pem(), key.serialize_pem())
     }
@@ -1428,20 +1716,32 @@ mod tls_tests {
 
         let server = std::thread::spawn(move || {
             let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-            node.lock().unwrap().send(Eid::ipn(1, 0), b"tls reply".to_vec(), 3600).unwrap();
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            node.lock()
+                .unwrap()
+                .send(Eid::ipn(1, 0), b"tls reply".to_vec(), 3600)
+                .unwrap();
             let (stream, _) = listener.accept().unwrap();
             let tls = server_setup.upgrade(stream).unwrap();
             exchange_v4_counted(&node, None, tls, false).unwrap()
         });
 
         let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        node_a.lock().unwrap().send(Eid::ipn(2, 0), b"tls request".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"tls request".to_vec(), 3600)
+            .unwrap();
         let stream = TcpStream::connect(addr).unwrap();
         let tls = client_setup.upgrade(stream).unwrap();
         let (peer, counts) = exchange_v4_counted(&node_a, None, tls, true).unwrap();
-        assert!(peer.contains("ipn:2.0"), "peer EID comes from the TCPCLv4 handshake");
+        assert!(
+            peer.contains("ipn:2.0"),
+            "peer EID comes from the TCPCLv4 handshake"
+        );
         assert_eq!(counts.sent, 1);
         assert_eq!(counts.received, 1);
 
@@ -1462,8 +1762,18 @@ mod tls_tests {
 
         let server = std::thread::spawn(move || {
             let node_b = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-            ktx.send(node_b.lock().unwrap().identity.public_key().as_bytes().to_vec()).unwrap();
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            ktx.send(
+                node_b
+                    .lock()
+                    .unwrap()
+                    .identity
+                    .public_key()
+                    .as_bytes()
+                    .to_vec(),
+            )
+            .unwrap();
             let a_key = krx.recv().unwrap();
             let mut arr = [0u8; 32];
             arr.copy_from_slice(&a_key);
@@ -1475,15 +1785,24 @@ mod tls_tests {
                 pending_rotation: None,
             };
             sec_b.keyring.lock().unwrap().put("ipn:1.0", &a_vk).unwrap();
-            node_b.lock().unwrap().send(Eid::ipn(1, 0), b"signed over tls".to_vec(), 3600).unwrap();
+            node_b
+                .lock()
+                .unwrap()
+                .send(Eid::ipn(1, 0), b"signed over tls".to_vec(), 3600)
+                .unwrap();
             let (stream, _) = listener.accept().unwrap();
             let tls = server_setup.upgrade(stream).unwrap();
             exchange_v4_counted(&node_b, Some(&sec_b), tls, false).unwrap()
         });
 
         let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        node_a.lock().unwrap().send(Eid::ipn(2, 0), b"signed request".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"signed request".to_vec(), 3600)
+            .unwrap();
         let b_key = krx.recv().unwrap();
         let mut arr = [0u8; 32];
         arr.copy_from_slice(&b_key);
@@ -1513,13 +1832,17 @@ mod tls_tests {
 
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            assert!(server_setup.upgrade(stream).is_err(),
-                "the server must fail the handshake against a wrong pin");
+            assert!(
+                server_setup.upgrade(stream).is_err(),
+                "the server must fail the handshake against a wrong pin"
+            );
         });
         let client_setup = TlsClientSetup::pinned(&other_pem, "localhost").unwrap();
         let stream = TcpStream::connect(addr).unwrap();
-        assert!(client_setup.upgrade(stream).is_err(),
-            "the client must fail closed against a certificate it did not pin");
+        assert!(
+            client_setup.upgrade(stream).is_err(),
+            "the client must fail closed against a certificate it did not pin"
+        );
         server.join().unwrap();
     }
 

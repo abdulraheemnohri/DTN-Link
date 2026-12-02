@@ -180,8 +180,7 @@ impl Sgp4 {
             * coef1
             * ao
             * omeosq
-            * (eta * (2.0 + 0.5 * etasq)
-                + ecco * (0.5 + 2.0 * etasq)
+            * (eta * (2.0 + 0.5 * etasq) + ecco * (0.5 + 2.0 * etasq)
                 - J2 * tsi / (ao * psisq)
                     * (-3.0 * con41 * (1.0 - 2.0 * eeta + etasq * (1.5 - 0.5 * eeta))
                         + 0.75
@@ -230,10 +229,7 @@ impl Sgp4 {
             let t3cof = d2 + 2.0 * cc1sq;
             let t4cof = 0.25 * (3.0 * d3 + cc1 * (12.0 * d2 + 10.0 * cc1sq));
             let t5cof = 0.2
-                * (3.0 * d4
-                    + 12.0 * cc1 * d3
-                    + 6.0 * d2 * d2
-                    + 15.0 * cc1sq * (2.0 * d2 + cc1sq));
+                * (3.0 * d4 + 12.0 * cc1 * d3 + 6.0 * d2 * d2 + 15.0 * cc1sq * (2.0 * d2 + cc1sq));
             (d2, d3, d4, t3cof, t4cof, t5cof)
         };
         Ok(Sgp4 {
@@ -376,8 +372,7 @@ impl Sgp4 {
         // ---- update for short-period periodics ----
         let sinim = self.inclo.sin();
         let cosim = self.inclo.cos();
-        let mrt = rl * (1.0 - 1.5 * temp2 * betal * self.con41)
-            + 0.5 * temp1 * self.x1mth2 * cos2u;
+        let mrt = rl * (1.0 - 1.5 * temp2 * betal * self.con41) + 0.5 * temp1 * self.x1mth2 * cos2u;
         su -= 0.25 * temp2 * self.x7thm1 * sin2u;
         let xnode = nodem + 1.5 * temp2 * cosim * sin2u;
         let xinc = self.inclo + 1.5 * temp2 * cosim * sinim * cos2u;
@@ -493,7 +488,11 @@ mod tests {
             d20 < c20 - 1.0,
             "the dragged orbit must sit below the no-drag twin: {d20} vs {c20}"
         );
-        assert!(d0 - d20 < 50.0, "the decay must stay physical: {}", d0 - d20);
+        assert!(
+            d0 - d20 < 50.0,
+            "the decay must stay physical: {}",
+            d0 - d20
+        );
     }
 
     #[test]
@@ -513,7 +512,10 @@ mod tests {
         for &f in &[0.0, 0.25, 0.5, 3.5] {
             let (r, v) = sgp.propagate(period_min * f).unwrap();
             for x in r.iter().chain(v.iter()) {
-                assert!(x.is_finite(), "position/velocity must stay finite at {f} periods");
+                assert!(
+                    x.is_finite(),
+                    "position/velocity must stay finite at {f} periods"
+                );
             }
         }
     }
@@ -526,6 +528,9 @@ mod tests {
         let (r, _v) = sgp.propagate(0.0).unwrap();
         let alt = radius(&r) - RE_KM;
         assert!((100.0..300.0).contains(&alt), "altitude {alt} km");
-        assert!(sgp.propagate(90.0).is_ok(), "90 minutes later it must not be decayed");
+        assert!(
+            sgp.propagate(90.0).is_ok(),
+            "90 minutes later it must not be decayed"
+        );
     }
 }

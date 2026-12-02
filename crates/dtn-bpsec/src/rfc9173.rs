@@ -26,13 +26,13 @@
 //! both sides must use the same key material.
 
 use aes_gcm::aead::Payload;
-use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead, Nonce};
+use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
 use dtn_bpv7::{Bundle, CanonicalBlock};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 use crate::bcb::{Key, NonceBytes};
-use crate::{BIB_BLOCK_NUMBER, BIB_TYPE_CODE, BCB_BLOCK_NUMBER, BCB_TYPE_CODE};
+use crate::{BCB_BLOCK_NUMBER, BCB_TYPE_CODE, BIB_BLOCK_NUMBER, BIB_TYPE_CODE};
 
 /// RFC 9173: BIB-HMAC-SHA2 security context identifier.
 pub const BIB_HMAC_SHA2_CONTEXT_ID: u64 = 1;
@@ -71,8 +71,9 @@ pub fn sign_hmac(bundle: &Bundle, key: &[u8], key_id: u32) -> Bundle {
     data.extend_from_slice(&key_id.to_be_bytes());
     data.extend_from_slice(&tag);
     let mut out = bundle.clone();
-    out.blocks
-        .retain(|b| !(b.type_code == BIB_TYPE_CODE && bib_context(b) == Some(BIB_HMAC_SHA2_CONTEXT_ID)));
+    out.blocks.retain(|b| {
+        !(b.type_code == BIB_TYPE_CODE && bib_context(b) == Some(BIB_HMAC_SHA2_CONTEXT_ID))
+    });
     out.blocks.push(CanonicalBlock {
         type_code: BIB_TYPE_CODE,
         // Block number 4: leaves 2 (Ed25519 BIB) and 3 (BCB) free so a
@@ -163,7 +164,13 @@ pub fn encrypt_aes_gcm(bundle: &Bundle, key: &Key, nonce: &NonceBytes) -> Bundle
     let aad = primary_aad(&out);
     let cipher = Aes256Gcm::new_from_slice(key).expect("32-byte key");
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(nonce), Payload { msg: plaintext.as_ref(), aad: &aad })
+        .encrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: plaintext.as_ref(),
+                aad: &aad,
+            },
+        )
         .expect("in-memory encryption cannot fail");
     let mut data = Vec::with_capacity(BCB_HEADER_LEN + ciphertext.len());
     data.push(BCB_AES_GCM_CONTEXT_ID as u8);
@@ -172,8 +179,9 @@ pub fn encrypt_aes_gcm(bundle: &Bundle, key: &Key, nonce: &NonceBytes) -> Bundle
     if let Some(p) = out.blocks.iter_mut().find(|b| b.type_code == 1) {
         p.data = ciphertext;
     }
-    out.blocks
-        .retain(|b| !(b.type_code == BCB_TYPE_CODE && bcb_context(b) == Some(BCB_AES_GCM_CONTEXT_ID)));
+    out.blocks.retain(|b| {
+        !(b.type_code == BCB_TYPE_CODE && bcb_context(b) == Some(BCB_AES_GCM_CONTEXT_ID))
+    });
     out.blocks.push(CanonicalBlock {
         type_code: BCB_TYPE_CODE,
         block_number: BCB_BLOCK_NUMBER,
@@ -227,7 +235,13 @@ pub fn decrypt_aes_gcm(bundle: &Bundle, key: &Key) -> Result<Bundle, AesGcmDecry
     let aad = primary_aad(bundle);
     let cipher = Aes256Gcm::new_from_slice(key).expect("32-byte key");
     let plaintext = cipher
-        .decrypt(Nonce::from_slice(&nonce), Payload { msg: ciphertext, aad: &aad })
+        .decrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
         .map_err(|_| AesGcmDecryptError::DecryptionFailed)?;
     let mut out = bundle.clone();
     if let Some(p) = out.blocks.iter_mut().find(|b| b.type_code == 1) {
@@ -259,7 +273,14 @@ mod tests {
     const GCM_KEY: Key = [42u8; 32];
 
     fn plain() -> Bundle {
-        Bundle::new(Eid::dtn("a"), Eid::dtn("b"), b"rfc9173 payload".to_vec(), 3600, 1, 1000)
+        Bundle::new(
+            Eid::dtn("a"),
+            Eid::dtn("b"),
+            b"rfc9173 payload".to_vec(),
+            3600,
+            1,
+            1000,
+        )
     }
 
     // ---- BIB-HMAC-SHA2 (context id 1)
@@ -278,7 +299,11 @@ mod tests {
     #[test]
     fn hmac_context_id_on_wire() {
         let s = sign_hmac(&plain(), HMAC_KEY, 7);
-        let bib = s.blocks.iter().find(|b| b.type_code == BIB_TYPE_CODE).unwrap();
+        let bib = s
+            .blocks
+            .iter()
+            .find(|b| b.type_code == BIB_TYPE_CODE)
+            .unwrap();
         assert_eq!(bib.data[0], BIB_HMAC_SHA2_CONTEXT_ID as u8);
         assert_eq!(bib.data.len(), BIB_HEADER_LEN + HMAC_TAG_LEN);
         // key id round-trips big-endian
@@ -290,7 +315,14 @@ mod tests {
         // RFC 4231 test case 1: key = 0x0b repeated 20 times,
         // data = "Hi There" -> known HMAC-SHA256 digest.
         let key = [0x0bu8; 20];
-        let mut b = Bundle::new(Eid::dtn("v"), Eid::dtn("w"), b"Hi There".to_vec(), 3600, 1, 1);
+        let mut b = Bundle::new(
+            Eid::dtn("v"),
+            Eid::dtn("w"),
+            b"Hi There".to_vec(),
+            3600,
+            1,
+            1,
+        );
         let tag = hmac_tag(&key, b"Hi There");
         let expect = [
             0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b,
@@ -334,7 +366,11 @@ mod tests {
         // the block is deterministically a non-RFC-9173 context.
         let id = dtn_identity::NodeIdentity::generate(3);
         let mut s = crate::sign_bundle(&plain(), &id);
-        let bib = s.blocks.iter_mut().find(|b| b.type_code == BIB_TYPE_CODE).unwrap();
+        let bib = s
+            .blocks
+            .iter_mut()
+            .find(|b| b.type_code == BIB_TYPE_CODE)
+            .unwrap();
         if bib.data[0] == BIB_HMAC_SHA2_CONTEXT_ID as u8 {
             bib.data[0] = 0x09;
         }
@@ -343,11 +379,22 @@ mod tests {
 
     #[test]
     fn hmac_no_bib_and_multiple() {
-        assert_eq!(verify_hmac(&plain(), HMAC_KEY), HmacVerifyOutcome::NoIntegrityBlock);
+        assert_eq!(
+            verify_hmac(&plain(), HMAC_KEY),
+            HmacVerifyOutcome::NoIntegrityBlock
+        );
         let mut s = sign_hmac(&plain(), HMAC_KEY, 1);
-        let bib = s.blocks.iter().find(|b| b.type_code == BIB_TYPE_CODE).unwrap().clone();
+        let bib = s
+            .blocks
+            .iter()
+            .find(|b| b.type_code == BIB_TYPE_CODE)
+            .unwrap()
+            .clone();
         s.blocks.push(bib);
-        assert_eq!(verify_hmac(&s, HMAC_KEY), HmacVerifyOutcome::MultipleIntegrityBlocks);
+        assert_eq!(
+            verify_hmac(&s, HMAC_KEY),
+            HmacVerifyOutcome::MultipleIntegrityBlocks
+        );
     }
 
     #[test]
@@ -366,7 +413,11 @@ mod tests {
     fn hmac_sign_replaces_previous_tag() {
         let s1 = sign_hmac(&plain(), HMAC_KEY, 1);
         let s2 = sign_hmac(&s1, HMAC_KEY, 2);
-        let bibs: Vec<&CanonicalBlock> = s2.blocks.iter().filter(|b| b.type_code == BIB_TYPE_CODE).collect();
+        let bibs: Vec<&CanonicalBlock> = s2
+            .blocks
+            .iter()
+            .filter(|b| b.type_code == BIB_TYPE_CODE)
+            .collect();
         assert_eq!(bibs.len(), 1);
         assert_eq!(&bibs[0].data[1..5], &2u32.to_be_bytes());
     }
@@ -395,7 +446,11 @@ mod tests {
     #[test]
     fn gcm_context_id_and_nonce_on_wire() {
         let e = encrypt_aes_gcm(&plain(), &GCM_KEY, &[9u8; 12]);
-        let blk = e.blocks.iter().find(|b| b.type_code == BCB_TYPE_CODE).unwrap();
+        let blk = e
+            .blocks
+            .iter()
+            .find(|b| b.type_code == BCB_TYPE_CODE)
+            .unwrap();
         assert_eq!(blk.data[0], BCB_AES_GCM_CONTEXT_ID as u8);
         assert_eq!(&blk.data[1..13], &[9u8; 12]);
     }
@@ -403,7 +458,10 @@ mod tests {
     #[test]
     fn gcm_wrong_key_rejected() {
         let e = encrypt_aes_gcm(&plain(), &GCM_KEY, &[1u8; 12]);
-        assert_eq!(decrypt_aes_gcm(&e, &[43u8; 32]), Err(AesGcmDecryptError::DecryptionFailed));
+        assert_eq!(
+            decrypt_aes_gcm(&e, &[43u8; 32]),
+            Err(AesGcmDecryptError::DecryptionFailed)
+        );
     }
 
     #[test]
@@ -412,7 +470,10 @@ mod tests {
         if let Some(p) = e.blocks.iter_mut().find(|b| b.type_code == 1) {
             p.data[0] ^= 0xff;
         }
-        assert_eq!(decrypt_aes_gcm(&e, &GCM_KEY), Err(AesGcmDecryptError::DecryptionFailed));
+        assert_eq!(
+            decrypt_aes_gcm(&e, &GCM_KEY),
+            Err(AesGcmDecryptError::DecryptionFailed)
+        );
     }
 
     #[test]
@@ -422,7 +483,10 @@ mod tests {
         // fail decryption.
         let mut e = encrypt_aes_gcm(&plain(), &GCM_KEY, &[1u8; 12]);
         e.primary.destination = Eid::dtn("mallory");
-        assert_eq!(decrypt_aes_gcm(&e, &GCM_KEY), Err(AesGcmDecryptError::DecryptionFailed));
+        assert_eq!(
+            decrypt_aes_gcm(&e, &GCM_KEY),
+            Err(AesGcmDecryptError::DecryptionFailed)
+        );
     }
 
     #[test]
@@ -431,7 +495,10 @@ mod tests {
         if let Some(b) = e.blocks.iter_mut().find(|b| b.type_code == BCB_TYPE_CODE) {
             b.data[1] ^= 0xff;
         }
-        assert_eq!(decrypt_aes_gcm(&e, &GCM_KEY), Err(AesGcmDecryptError::DecryptionFailed));
+        assert_eq!(
+            decrypt_aes_gcm(&e, &GCM_KEY),
+            Err(AesGcmDecryptError::DecryptionFailed)
+        );
     }
 
     #[test]
@@ -444,7 +511,10 @@ mod tests {
             control_flags: 0,
             data: vec![0x7f, 0, 0],
         });
-        assert_eq!(decrypt_aes_gcm(&b, &GCM_KEY), Err(AesGcmDecryptError::UnknownContext));
+        assert_eq!(
+            decrypt_aes_gcm(&b, &GCM_KEY),
+            Err(AesGcmDecryptError::UnknownContext)
+        );
         // No BCB.
         assert_eq!(
             decrypt_aes_gcm(&plain(), &GCM_KEY),
@@ -452,7 +522,12 @@ mod tests {
         );
         // Multiple BCBs.
         let mut e = encrypt_aes_gcm(&plain(), &GCM_KEY, &[1u8; 12]);
-        let dup = e.blocks.iter().find(|x| x.type_code == BCB_TYPE_CODE).unwrap().clone();
+        let dup = e
+            .blocks
+            .iter()
+            .find(|x| x.type_code == BCB_TYPE_CODE)
+            .unwrap()
+            .clone();
         e.blocks.push(dup);
         assert_eq!(
             decrypt_aes_gcm(&e, &GCM_KEY),
@@ -466,14 +541,21 @@ mod tests {
             control_flags: 0,
             data: vec![0x02, 0, 0],
         });
-        assert_eq!(decrypt_aes_gcm(&m, &GCM_KEY), Err(AesGcmDecryptError::Malformed));
+        assert_eq!(
+            decrypt_aes_gcm(&m, &GCM_KEY),
+            Err(AesGcmDecryptError::Malformed)
+        );
     }
 
     #[test]
     fn gcm_re_encrypt_replaces_previous_bcb() {
         let e1 = encrypt_aes_gcm(&plain(), &GCM_KEY, &[1u8; 12]);
         let e2 = encrypt_aes_gcm(&e1, &GCM_KEY, &[2u8; 12]);
-        let bcbs: Vec<&CanonicalBlock> = e2.blocks.iter().filter(|b| b.type_code == BCB_TYPE_CODE).collect();
+        let bcbs: Vec<&CanonicalBlock> = e2
+            .blocks
+            .iter()
+            .filter(|b| b.type_code == BCB_TYPE_CODE)
+            .collect();
         assert_eq!(bcbs.len(), 1);
         assert_eq!(&bcbs[0].data[1..13], &[2u8; 12]);
     }
@@ -486,7 +568,8 @@ mod tests {
         let encrypted = encrypt_aes_gcm(&signed, &GCM_KEY, &[5u8; 12]);
         let wire = encrypted.encode();
         assert!(!wire.windows(15).any(|w| w == b"rfc9173 payload"));
-        let decrypted = decrypt_aes_gcm(&Bundle::decode(&wire).unwrap(), &GCM_KEY).expect("decrypt");
+        let decrypted =
+            decrypt_aes_gcm(&Bundle::decode(&wire).unwrap(), &GCM_KEY).expect("decrypt");
         assert_eq!(verify_hmac(&decrypted, HMAC_KEY), HmacVerifyOutcome::Valid);
     }
 
@@ -511,7 +594,10 @@ mod tests {
             crate::verify_bundle(&both, &id.public_key()),
             crate::VerifyOutcome::MultipleIntegrityBlocks
         );
-        assert_eq!(verify_hmac(&both, HMAC_KEY), HmacVerifyOutcome::MultipleIntegrityBlocks);
+        assert_eq!(
+            verify_hmac(&both, HMAC_KEY),
+            HmacVerifyOutcome::MultipleIntegrityBlocks
+        );
         let hmac_only = sign_hmac(&plain(), HMAC_KEY, 1);
         assert_eq!(verify_hmac(&hmac_only, HMAC_KEY), HmacVerifyOutcome::Valid);
     }

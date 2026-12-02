@@ -4,8 +4,8 @@
 //! bundle identification, lifecycle (expiry) rules. BPSec (RFC 9172) and
 //! TCPCLv4 (RFC 9174) arrive in later phases.
 
-pub mod cbor;
 pub mod bundle;
+pub mod cbor;
 pub mod eid;
 
 pub use bundle::{Bundle, BundleId, CanonicalBlock, CrcType, PrimaryBlock, BPV7_VERSION};

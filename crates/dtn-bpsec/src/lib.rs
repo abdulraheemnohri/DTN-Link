@@ -61,21 +61,31 @@ pub enum VerifyOutcome {
 }
 
 pub fn verify_bundle(bundle: &Bundle, key: &VerifyingKey) -> VerifyOutcome {
-    let bibs: Vec<&CanonicalBlock> = bundle.blocks.iter().filter(|b| b.type_code == BIB_TYPE_CODE).collect();
+    let bibs: Vec<&CanonicalBlock> = bundle
+        .blocks
+        .iter()
+        .filter(|b| b.type_code == BIB_TYPE_CODE)
+        .collect();
     match bibs.len() {
         0 => return VerifyOutcome::NoIntegrityBlock,
         1 => {}
         _ => return VerifyOutcome::MultipleIntegrityBlocks,
     }
     let bib = bibs[0];
-    if bib.data.len() != 64 { return VerifyOutcome::Invalid; }
+    if bib.data.len() != 64 {
+        return VerifyOutcome::Invalid;
+    }
     let mut sig_bytes = [0u8; 64];
     sig_bytes.copy_from_slice(&bib.data);
     let Ok(sig) = ed25519_dalek::Signature::from_bytes(&sig_bytes) else {
         return VerifyOutcome::Invalid;
     };
     let payload = bundle.payload().unwrap_or(&[]);
-    if NodeIdentity::verify(key, payload, &sig) { VerifyOutcome::Valid } else { VerifyOutcome::Invalid }
+    if NodeIdentity::verify(key, payload, &sig) {
+        VerifyOutcome::Valid
+    } else {
+        VerifyOutcome::Invalid
+    }
 }
 
 #[cfg(test)]
@@ -85,7 +95,14 @@ mod tests {
 
     fn signed() -> (Bundle, NodeIdentity) {
         let a = NodeIdentity::generate(1);
-        let b = Bundle::new(Eid::dtn("a"), Eid::dtn("b"), b"secure message".to_vec(), 3600, 1, 1000);
+        let b = Bundle::new(
+            Eid::dtn("a"),
+            Eid::dtn("b"),
+            b"secure message".to_vec(),
+            3600,
+            1,
+            1000,
+        );
         (sign_bundle(&b, &a), a)
     }
 
@@ -94,7 +111,10 @@ mod tests {
         let (s, a) = signed();
         assert_eq!(verify_bundle(&s, &a.public_key()), VerifyOutcome::Valid);
         let wire = s.encode();
-        assert_eq!(verify_bundle(&Bundle::decode(&wire).unwrap(), &a.public_key()), VerifyOutcome::Valid);
+        assert_eq!(
+            verify_bundle(&Bundle::decode(&wire).unwrap(), &a.public_key()),
+            VerifyOutcome::Valid
+        );
     }
 
     #[test]
@@ -121,14 +141,27 @@ mod tests {
     fn wrong_key_rejected() {
         let (s, _) = signed();
         let other = NodeIdentity::generate(99);
-        assert_eq!(verify_bundle(&s, &other.public_key()), VerifyOutcome::Invalid);
+        assert_eq!(
+            verify_bundle(&s, &other.public_key()),
+            VerifyOutcome::Invalid
+        );
     }
 
     #[test]
     fn unsigned_bundle_reported() {
         let (s, a) = signed();
-        let unsigned = Bundle::new(Eid::dtn("a"), Eid::dtn("b"), b"plain".to_vec(), 3600, 1, 1000);
-        assert_eq!(verify_bundle(&unsigned, &a.public_key()), VerifyOutcome::NoIntegrityBlock);
+        let unsigned = Bundle::new(
+            Eid::dtn("a"),
+            Eid::dtn("b"),
+            b"plain".to_vec(),
+            3600,
+            1,
+            1000,
+        );
+        assert_eq!(
+            verify_bundle(&unsigned, &a.public_key()),
+            VerifyOutcome::NoIntegrityBlock
+        );
         let _ = s;
     }
 
@@ -136,8 +169,16 @@ mod tests {
     fn multiple_bibs_rejected() {
         let (s, a) = signed();
         let mut t = s.clone();
-        let bib = t.blocks.iter().find(|b| b.type_code == BIB_TYPE_CODE).unwrap().clone();
+        let bib = t
+            .blocks
+            .iter()
+            .find(|b| b.type_code == BIB_TYPE_CODE)
+            .unwrap()
+            .clone();
         t.blocks.push(bib);
-        assert_eq!(verify_bundle(&t, &a.public_key()), VerifyOutcome::MultipleIntegrityBlocks);
+        assert_eq!(
+            verify_bundle(&t, &a.public_key()),
+            VerifyOutcome::MultipleIntegrityBlocks
+        );
     }
 }

@@ -6,11 +6,19 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn bundle_key(id: &BundleId) -> String {
-    format!("{}|{}|{}", id.source.as_uri(), id.creation_ts.0, id.creation_ts.1)
+    format!(
+        "{}|{}|{}",
+        id.source.as_uri(),
+        id.creation_ts.0,
+        id.creation_ts.1
+    )
 }
 
 #[derive(Debug)]
@@ -71,21 +79,26 @@ impl BundleStore {
     pub fn mark_delivered(&mut self, id: &BundleId) -> Result<bool, rusqlite::Error> {
         let n = self.conn.execute(
             "INSERT OR IGNORE INTO delivered (id, delivered_at) VALUES (?1, ?2)",
-            params![bundle_key(id), now()])?;
+            params![bundle_key(id), now()],
+        )?;
         Ok(n == 1)
     }
 
     pub fn is_delivered(&self, id: &BundleId) -> Result<bool, rusqlite::Error> {
-        self.conn.query_row(
-            "SELECT COUNT(*) FROM delivered WHERE id = ?1",
-            params![bundle_key(id)],
-            |r| r.get::<_, i64>(0)).map(|c| c > 0)
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM delivered WHERE id = ?1",
+                params![bundle_key(id)],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|c| c > 0)
     }
 
     pub fn pending_for(&self, destination: &str) -> Result<Vec<StoredBundle>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, source, destination, lifetime, received_at, data
-             FROM bundles WHERE destination = ?1 ORDER BY received_at")?;
+             FROM bundles WHERE destination = ?1 ORDER BY received_at",
+        )?;
         let rows = stmt.query_map(params![destination], |r| {
             Ok(StoredBundle {
                 id: r.get(0)?,
@@ -102,7 +115,8 @@ impl BundleStore {
     pub fn all(&self) -> Result<Vec<StoredBundle>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, source, destination, lifetime, received_at, data
-             FROM bundles ORDER BY received_at")?;
+             FROM bundles ORDER BY received_at",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(StoredBundle {
                 id: r.get(0)?,
@@ -117,13 +131,15 @@ impl BundleStore {
     }
 
     pub fn count(&self) -> Result<i64, rusqlite::Error> {
-        self.conn.query_row("SELECT COUNT(*) FROM bundles", [], |r| r.get(0))
+        self.conn
+            .query_row("SELECT COUNT(*) FROM bundles", [], |r| r.get(0))
     }
 
     pub fn delete_expired(&mut self, now: u64) -> Result<usize, rusqlite::Error> {
         let n = self.conn.execute(
             "DELETE FROM bundles WHERE creation_ts_secs + lifetime < ?1",
-            params![now as i64])?;
+            params![now as i64],
+        )?;
         Ok(n)
     }
 }
@@ -134,7 +150,14 @@ mod tests {
     use dtn_bpv7::Eid;
 
     fn bundle(seq: u64, dest: &str) -> Bundle {
-        Bundle::new(Eid::dtn("a"), Eid::dtn(dest), b"payload".to_vec(), 3600, seq, now())
+        Bundle::new(
+            Eid::dtn("a"),
+            Eid::dtn(dest),
+            b"payload".to_vec(),
+            3600,
+            seq,
+            now(),
+        )
     }
 
     #[test]

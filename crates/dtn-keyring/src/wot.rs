@@ -104,7 +104,9 @@ impl Introduction {
 
     /// Verify the signature against the claimed introducer's key.
     pub fn verify_signature(&self, introducer_key: &VerifyingKey) -> bool {
-        introducer_key.verify(&self.signed_bytes(), &self.signature).is_ok()
+        introducer_key
+            .verify(&self.signed_bytes(), &self.signature)
+            .is_ok()
     }
 
     /// Wire encoding:
@@ -142,7 +144,8 @@ impl Introduction {
         if bytes.len() < target_idx {
             return Err(IntroError::Malformed);
         }
-        let target_len = u16::from_be_bytes([bytes[target_idx - 2], bytes[target_idx - 1]]) as usize;
+        let target_len =
+            u16::from_be_bytes([bytes[target_idx - 2], bytes[target_idx - 1]]) as usize;
         if target_len == 0 {
             return Err(IntroError::Malformed);
         }
@@ -241,7 +244,8 @@ impl WebOfTrust {
                pubkey BLOB NOT NULL,
                introduced_at INTEGER NOT NULL,
                signature BLOB NOT NULL,
-               PRIMARY KEY (introduced_by, introduced_eid));")?;
+               PRIMARY KEY (introduced_by, introduced_eid));",
+        )?;
         Ok(WebOfTrust { conn })
     }
 
@@ -250,7 +254,11 @@ impl WebOfTrust {
     pub fn add_root(&mut self, eid: &str, key: &VerifyingKey) -> Result<bool, rusqlite::Error> {
         let exists = self
             .conn
-            .query_row("SELECT 1 FROM wot_roots WHERE eid = ?1", params![eid], |_| Ok(()))
+            .query_row(
+                "SELECT 1 FROM wot_roots WHERE eid = ?1",
+                params![eid],
+                |_| Ok(()),
+            )
             .is_ok();
         self.conn.execute(
             "INSERT INTO wot_roots (eid, pubkey) VALUES (?1, ?2)
@@ -262,17 +270,17 @@ impl WebOfTrust {
 
     /// Directly trusted roots (depth 0).
     pub fn roots(&self) -> Result<Vec<WotEntry>, rusqlite::Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT eid, pubkey FROM wot_roots ORDER BY eid")?;
-        let rows = stmt
-            .query_map([], |r| {
-                let bytes: Vec<u8> = r.get(1)?;
-                Ok(WotEntry {
-                    eid: r.get(0)?,
-                    pubkey_hex: to_hex(&bytes),
-                    depth: 0,
-                })
-            })?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT eid, pubkey FROM wot_roots ORDER BY eid")?;
+        let rows = stmt.query_map([], |r| {
+            let bytes: Vec<u8> = r.get(1)?;
+            Ok(WotEntry {
+                eid: r.get(0)?,
+                pubkey_hex: to_hex(&bytes),
+                depth: 0,
+            })
+        })?;
         rows.collect()
     }
 
@@ -324,11 +332,13 @@ impl WebOfTrust {
         }
         // Target already reachable through any (better or equal) key?
         if let Some((trusted_key, _)) = effective.get(&intro.introduced_eid) {
-            return Ok(if *trusted_key == intro.introduced_key.as_bytes().to_vec() {
-                RecordOutcome::Duplicate
-            } else {
-                RecordOutcome::Conflict
-            });
+            return Ok(
+                if *trusted_key == intro.introduced_key.as_bytes().to_vec() {
+                    RecordOutcome::Duplicate
+                } else {
+                    RecordOutcome::Conflict
+                },
+            );
         }
         self.conn.execute(
             "INSERT INTO wot_intros (introduced_by, introduced_eid, pubkey, introduced_at, signature)
@@ -394,7 +404,8 @@ impl WebOfTrust {
             changed = false;
             let mut stmt = self.conn.prepare(
                 "SELECT introduced_by, introduced_eid, pubkey
-                 FROM wot_intros ORDER BY introduced_at, introduced_by, introduced_eid")?;
+                 FROM wot_intros ORDER BY introduced_at, introduced_by, introduced_eid",
+            )?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 let by: String = r.get(0)?;
@@ -429,7 +440,8 @@ impl WebOfTrust {
     pub fn intros(&self) -> Result<Vec<IntroRow>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
             "SELECT introduced_by, introduced_eid, pubkey, introduced_at
-             FROM wot_intros ORDER BY introduced_at, introduced_by, introduced_eid")?;
+             FROM wot_intros ORDER BY introduced_at, introduced_by, introduced_eid",
+        )?;
         let rows = stmt.query_map([], |r| {
             let bytes: Vec<u8> = r.get(2)?;
             Ok(IntroRow {
@@ -460,7 +472,9 @@ impl WebOfTrust {
     /// introduced by that EID stay on disk as history, but the BFS
     /// from the roots no longer reaches anything behind it.
     pub fn untrust(&mut self, eid: &str) -> Result<u64, rusqlite::Error> {
-        let n = self.conn.execute("DELETE FROM wot_roots WHERE eid = ?1", params![eid])?;
+        let n = self
+            .conn
+            .execute("DELETE FROM wot_roots WHERE eid = ?1", params![eid])?;
         Ok(n as u64)
     }
 }
@@ -473,7 +487,9 @@ pub fn verify_signed_bundle_over_wot(
     max_depth: u32,
 ) -> Result<KeyringVerifyOutcome, rusqlite::Error> {
     let source = bundle.primary.source_node.as_uri();
-    let Some((key_hex, _)) = wot.entry(&source, max_depth)?.map(|e| (e.pubkey_hex, e.depth))
+    let Some((key_hex, _)) = wot
+        .entry(&source, max_depth)?
+        .map(|e| (e.pubkey_hex, e.depth))
     else {
         let has_bib = bundle
             .blocks

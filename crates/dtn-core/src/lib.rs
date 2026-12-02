@@ -25,7 +25,9 @@ impl std::fmt::Display for NodeError {
 
 impl std::error::Error for NodeError {}
 impl From<rusqlite::Error> for NodeError {
-    fn from(e: rusqlite::Error) -> Self { NodeError::Storage(e) }
+    fn from(e: rusqlite::Error) -> Self {
+        NodeError::Storage(e)
+    }
 }
 
 /// An outbound bundle selected for forwarding to a peer, with the
@@ -57,7 +59,11 @@ impl Node {
     /// Opens the node, persisting the identity seed in a sidecar file
     /// `<db>.identity` (0600 on Unix) so the node keeps the same key pair
     /// across restarts. Generates and persists a new seed on first open.
-    pub fn open_persistent(node_number: u64, db_path: &Path, strategy: Strategy) -> Result<Self, NodeError> {
+    pub fn open_persistent(
+        node_number: u64,
+        db_path: &Path,
+        strategy: Strategy,
+    ) -> Result<Self, NodeError> {
         let mut os = db_path.as_os_str().to_os_string();
         os.push(".identity");
         let seed_path = std::path::PathBuf::from(os);
@@ -75,8 +81,8 @@ impl Node {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(
-                    &seed_path, std::fs::Permissions::from_mode(0o600));
+                let _ =
+                    std::fs::set_permissions(&seed_path, std::fs::Permissions::from_mode(0o600));
             }
             id
         };
@@ -88,11 +94,25 @@ impl Node {
         })
     }
 
-    pub fn eid(&self) -> Eid { self.identity.eid.clone() }
+    pub fn eid(&self) -> Eid {
+        self.identity.eid.clone()
+    }
 
-    pub fn send(&mut self, destination: Eid, payload: Vec<u8>, lifetime: u64) -> Result<Bundle, NodeError> {
+    pub fn send(
+        &mut self,
+        destination: Eid,
+        payload: Vec<u8>,
+        lifetime: u64,
+    ) -> Result<Bundle, NodeError> {
         self.seq += 1;
-        let bundle = Bundle::new(self.eid(), destination, payload, lifetime, self.seq, dtn_storage::now());
+        let bundle = Bundle::new(
+            self.eid(),
+            destination,
+            payload,
+            lifetime,
+            self.seq,
+            dtn_storage::now(),
+        );
         self.store.put(&bundle)?;
         Ok(bundle)
     }
@@ -102,7 +122,9 @@ impl Node {
     /// later store-carry-forward (multi-hop).
     pub fn receive(&mut self, wire: &[u8]) -> Result<Option<Bundle>, NodeError> {
         let bundle = Bundle::decode(wire).map_err(NodeError::Protocol)?;
-        if bundle.is_expired(dtn_storage::now()) { return Ok(None); }
+        if bundle.is_expired(dtn_storage::now()) {
+            return Ok(None);
+        }
         let stored = self.store.put(&bundle)?;
         Ok(if stored { Some(bundle) } else { None })
     }
@@ -112,7 +134,9 @@ impl Node {
         let mut out = Vec::new();
         for r in rows {
             if let Ok(b) = Bundle::decode(&r.data) {
-                if !self.store.is_delivered(&b.id())? { out.push(b); }
+                if !self.store.is_delivered(&b.id())? {
+                    out.push(b);
+                }
             }
         }
         Ok(out)
@@ -124,8 +148,12 @@ impl Node {
         let rows = self.store.all()?;
         let mut out = Vec::new();
         for r in rows {
-            let Ok(bundle) = Bundle::decode(&r.data) else { continue };
-            if self.store.is_delivered(&bundle.id()).unwrap_or(false) { continue; }
+            let Ok(bundle) = Bundle::decode(&r.data) else {
+                continue;
+            };
+            if self.store.is_delivered(&bundle.id()).unwrap_or(false) {
+                continue;
+            }
             let is_dest = bundle.primary.destination == *peer;
             let decision = self.routing.decide(&bundle, peer, is_dest);
             if decision.forward {
@@ -157,7 +185,10 @@ mod tests {
             let a = Node::open_persistent(5, &db, Strategy::Epidemic).unwrap();
             a.identity.public_key()
         };
-        let key2 = Node::open_persistent(5, &db, Strategy::Epidemic).unwrap().identity.public_key();
+        let key2 = Node::open_persistent(5, &db, Strategy::Epidemic)
+            .unwrap()
+            .identity
+            .public_key();
         assert_eq!(key1, key2, "identity seed must persist across restarts");
         assert_ne!(
             Node::open_persistent(6, &db, Strategy::Epidemic).unwrap().identity.public_key(),
@@ -173,7 +204,10 @@ mod tests {
         let (db_a, db_b) = (tmp("a1"), tmp("b1"));
         let mut a = Node::open(1, &db_a, Strategy::Epidemic).unwrap();
         let mut b = Node::open(2, &db_b, Strategy::Epidemic).unwrap();
-        let wire = a.send(b.eid(), b"offline msg".to_vec(), 3600).unwrap().encode();
+        let wire = a
+            .send(b.eid(), b"offline msg".to_vec(), 3600)
+            .unwrap()
+            .encode();
         assert!(b.receive(&wire).unwrap().is_some());
         assert_eq!(b.inbox().unwrap().len(), 1);
         assert!(b.receive(&wire).unwrap().is_none());
@@ -187,7 +221,10 @@ mod tests {
         let mut a = Node::open(1, &db_a, Strategy::Epidemic).unwrap();
         let mut b = Node::open(2, &db_b, Strategy::Epidemic).unwrap();
         let mut c = Node::open(3, &db_c, Strategy::Epidemic).unwrap();
-        let wire_a = a.send(c.eid(), b"hop through b".to_vec(), 3600).unwrap().encode();
+        let wire_a = a
+            .send(c.eid(), b"hop through b".to_vec(), 3600)
+            .unwrap()
+            .encode();
         assert!(b.receive(&wire_a).unwrap().is_some());
         assert_eq!(b.inbox().unwrap().len(), 0);
         let outbound = b.select_outbound(&c.eid()).unwrap();
@@ -205,7 +242,10 @@ mod tests {
         let (db_a, db_b) = (tmp("p1"), tmp("p2"));
         let mut a = Node::open(1, &db_a, Strategy::Epidemic).unwrap();
         let mut b = Node::open(2, &db_b, Strategy::Epidemic).unwrap();
-        let wire = a.send(Eid::dtn("far-node"), b"wait for contact".to_vec(), 3600).unwrap().encode();
+        let wire = a
+            .send(Eid::dtn("far-node"), b"wait for contact".to_vec(), 3600)
+            .unwrap()
+            .encode();
         b.receive(&wire).unwrap();
         assert_eq!(b.store.all().unwrap().len(), 1);
         let _ = std::fs::remove_file(&db_a);

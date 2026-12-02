@@ -43,11 +43,11 @@ use std::net::TcpStream;
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
-use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::stream::StreamOwned;
 use rustls::conn::SideData;
+use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::stream::StreamOwned;
 use rustls::{ClientConfig, ClientConnection, CommonState, Error, ServerConfig, ServerConnection};
 use sha2::{Digest, Sha256};
 
@@ -77,10 +77,14 @@ impl std::fmt::Display for TlsError {
 }
 impl std::error::Error for TlsError {}
 impl From<io::Error> for TlsError {
-    fn from(e: io::Error) -> Self { TlsError::Io(e) }
+    fn from(e: io::Error) -> Self {
+        TlsError::Io(e)
+    }
 }
 impl From<Error> for TlsError {
-    fn from(e: Error) -> Self { TlsError::Tls(e) }
+    fn from(e: Error) -> Self {
+        TlsError::Tls(e)
+    }
 }
 
 /// SHA-256 fingerprint of a PEM-encoded certificate — the TOFU pin a
@@ -110,7 +114,9 @@ impl TlsServerSetup {
         let config = ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(certs, key)?;
-        Ok(TlsServerSetup { config: Arc::new(config) })
+        Ok(TlsServerSetup {
+            config: Arc::new(config),
+        })
     }
 
     /// Mutual TLS accept side (Phase 31): require a client
@@ -140,7 +146,9 @@ impl TlsServerSetup {
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_single_cert(certs, key)?;
-        Ok(TlsServerSetup { config: Arc::new(config) })
+        Ok(TlsServerSetup {
+            config: Arc::new(config),
+        })
     }
 
     /// Wrap an accepted TCP stream in TLS and complete the handshake.
@@ -431,8 +439,7 @@ mod tests {
     /// (test-only; the production operator supplies real PEM files).
     fn test_cert() -> (String, String) {
         let key = rcgen::KeyPair::generate().unwrap();
-        let params =
-            rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
         let cert = params.self_signed(&key).unwrap();
         (cert.pem(), key.serialize_pem())
     }
@@ -541,8 +548,7 @@ mod tests {
         let client_setup = TlsClientSetup::pinned(&other_pem, "localhost").unwrap();
 
         let (c_sock, s_sock) = channel();
-        let server_thread =
-            std::thread::spawn(move || server_setup.upgrade(s_sock).is_err());
+        let server_thread = std::thread::spawn(move || server_setup.upgrade(s_sock).is_err());
 
         assert!(client_setup.upgrade(c_sock).is_err());
         assert!(server_thread.join().unwrap());

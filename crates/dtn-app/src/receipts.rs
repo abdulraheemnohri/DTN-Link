@@ -74,10 +74,9 @@ impl std::fmt::Display for ReceiptError {
                 "read receipt contains an invalid bundle key (empty, over {} bytes or not UTF-8)",
                 MAX_KEY_BYTES
             ),
-            ReceiptError::LengthMismatch => write!(
-                f,
-                "read-receipt length fields do not match the payload"
-            ),
+            ReceiptError::LengthMismatch => {
+                write!(f, "read-receipt length fields do not match the payload")
+            }
         }
     }
 }
@@ -135,8 +134,8 @@ impl ReadReceipt {
             if data.len() < idx + klen {
                 return Err(ReceiptError::TooShort);
             }
-            let key = std::str::from_utf8(&data[idx..idx + klen])
-                .map_err(|_| ReceiptError::KeyError)?;
+            let key =
+                std::str::from_utf8(&data[idx..idx + klen]).map_err(|_| ReceiptError::KeyError)?;
             validate_key(key)?;
             keys.push(key.to_string());
             idx += klen;
@@ -213,7 +212,10 @@ mod tests {
         // Entry count above the cap.
         let mut many = ReadReceipt::new(vec![key(1)], 1).unwrap().encode();
         many[5..7].copy_from_slice(&(MAX_ENTRIES as u16 + 1).to_be_bytes());
-        assert_eq!(ReadReceipt::decode(&many), Err(ReceiptError::TooManyEntries));
+        assert_eq!(
+            ReadReceipt::decode(&many),
+            Err(ReceiptError::TooManyEntries)
+        );
         // Zero-length bundle key.
         let mut zerolen = ReadReceipt::new(vec![key(1)], 1).unwrap().encode();
         zerolen[7..9].copy_from_slice(&0u16.to_be_bytes());
@@ -224,13 +226,22 @@ mod tests {
         assert_eq!(ReadReceipt::decode(&long), Err(ReceiptError::KeyError));
         // Truncated key bytes.
         let e = ReadReceipt::new(vec![key(1)], 1).unwrap().encode();
-        assert_eq!(ReadReceipt::decode(&e[..e.len() - 1 - 8]), Err(ReceiptError::TooShort));
+        assert_eq!(
+            ReadReceipt::decode(&e[..e.len() - 1 - 8]),
+            Err(ReceiptError::TooShort)
+        );
         // Truncated ack timestamp.
-        assert_eq!(ReadReceipt::decode(&e[..e.len() - 1]), Err(ReceiptError::TooShort));
+        assert_eq!(
+            ReadReceipt::decode(&e[..e.len() - 1]),
+            Err(ReceiptError::TooShort)
+        );
         // Trailing bytes.
         let mut trail = e.clone();
         trail.push(0);
-        assert_eq!(ReadReceipt::decode(&trail), Err(ReceiptError::LengthMismatch));
+        assert_eq!(
+            ReadReceipt::decode(&trail),
+            Err(ReceiptError::LengthMismatch)
+        );
         // Non-UTF-8 key bytes.
         let mut badutf = ReadReceipt::new(vec![key(1)], 1).unwrap().encode();
         badutf[9] = 0xFF;
@@ -242,14 +253,20 @@ mod tests {
         );
         // Encoder refuses over-cap entry lists before anything is built.
         let overflow: Vec<String> = (0..MAX_ENTRIES + 1).map(key).collect();
-        assert_eq!(ReadReceipt::new(overflow, 1), Err(ReceiptError::TooManyEntries));
+        assert_eq!(
+            ReadReceipt::new(overflow, 1),
+            Err(ReceiptError::TooManyEntries)
+        );
     }
 
     #[test]
     fn max_caps_accepted() {
         let keys: Vec<String> = (0..MAX_ENTRIES).map(key).collect();
         let r = ReadReceipt::new(keys, u64::MAX).unwrap();
-        assert_eq!(ReadReceipt::decode(&r.encode()).unwrap().keys.len(), MAX_ENTRIES);
+        assert_eq!(
+            ReadReceipt::decode(&r.encode()).unwrap().keys.len(),
+            MAX_ENTRIES
+        );
         let big = key(1).len();
         assert!(big <= MAX_KEY_BYTES, "test keys must fit the cap");
     }

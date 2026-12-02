@@ -100,9 +100,7 @@ impl Decoder {
                     self.state = State::Command;
                 } else if byte & 0xF0 == 0 {
                     self.frame.clear();
-                    self.state = State::Data {
-                        port: byte & 0x0F,
-                    };
+                    self.state = State::Data { port: byte & 0x0F };
                 } else {
                     // Hardware/config command frame — not bundle data.
                     self.state = State::Skip;

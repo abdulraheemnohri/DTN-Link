@@ -72,11 +72,17 @@ pub struct PlannedContact {
 
 impl PlannedContact {
     pub fn always(addr: impl Into<String>) -> Self {
-        PlannedContact { addr: addr.into(), window: None }
+        PlannedContact {
+            addr: addr.into(),
+            window: None,
+        }
     }
 
     pub fn windowed(addr: impl Into<String>, start: u64, end: u64) -> Self {
-        PlannedContact { addr: addr.into(), window: Some((start, end)) }
+        PlannedContact {
+            addr: addr.into(),
+            window: Some((start, end)),
+        }
     }
 
     /// Is this contact reachable at `now` (unix seconds)?
@@ -231,17 +237,15 @@ pub fn contact_counted(
     kind: Kind,
 ) -> Result<ContactReport, GatewayError> {
     let before = node.lock().unwrap().store.count().unwrap_or(0);
-    let mut stream =
-        TcpStream::connect(addr).map_err(|e| {
-            record_gateway_failure(log, addr, kind);
-            GatewayError::Connect(e.to_string())
-        })?;
+    let mut stream = TcpStream::connect(addr).map_err(|e| {
+        record_gateway_failure(log, addr, kind);
+        GatewayError::Connect(e.to_string())
+    })?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let (peer, counts) = dtn_daemon::exchange_counted(node, sec, &mut stream)
-        .map_err(|e| {
-            record_gateway_failure(log, addr, kind);
-            GatewayError::Protocol(e.to_string())
-        })?;
+    let (peer, counts) = dtn_daemon::exchange_counted(node, sec, &mut stream).map_err(|e| {
+        record_gateway_failure(log, addr, kind);
+        GatewayError::Protocol(e.to_string())
+    })?;
     let after = node.lock().unwrap().store.count().unwrap_or(0);
     if let Some(log) = log {
         let rec = dtn_diagnostics::ContactRecord {
@@ -267,11 +271,7 @@ pub fn contact_counted(
 
 /// Best-effort failure record for a gateway contact that never got
 /// far enough to learn the peer EID.
-fn record_gateway_failure(
-    log: Option<&Arc<Mutex<ContactLog>>>,
-    addr: &str,
-    kind: Kind,
-) {
+fn record_gateway_failure(log: Option<&Arc<Mutex<ContactLog>>>, addr: &str, kind: Kind) {
     let Some(log) = log else { return };
     let rec = dtn_diagnostics::ContactRecord {
         peer: addr.to_string(),
@@ -317,7 +317,10 @@ mod tests {
                     gs.example.net:4556 1762600000 1762600540\n";
         let plan = ContactPlan::parse(text).unwrap();
         assert_eq!(plan.contacts.len(), 3);
-        assert_eq!(plan.contacts[0], PlannedContact::always("relay.example.net:4556"));
+        assert_eq!(
+            plan.contacts[0],
+            PlannedContact::always("relay.example.net:4556")
+        );
         assert_eq!(
             plan.contacts[2],
             PlannedContact::windowed("gs.example.net:4556", 1762600000, 1762600540)
@@ -329,9 +332,15 @@ mod tests {
 
     #[test]
     fn plan_parse_errors() {
-        assert!(ContactPlan::parse("host:1 100 50").is_err(), "end before start");
+        assert!(
+            ContactPlan::parse("host:1 100 50").is_err(),
+            "end before start"
+        );
         assert!(ContactPlan::parse("host:1 100").is_err(), "half a window");
-        assert!(ContactPlan::parse("host:1 abc 200").is_err(), "non-numeric start");
+        assert!(
+            ContactPlan::parse("host:1 abc 200").is_err(),
+            "non-numeric start"
+        );
         assert!(ContactPlan::parse("").unwrap().contacts.is_empty());
     }
 
@@ -342,7 +351,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let far = Arc::new(Mutex::new(
-            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
         let srv = far.clone();
         std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
@@ -352,12 +362,22 @@ mod tests {
 
         let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
         let local = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
-        local.lock().unwrap().send(Eid::ipn(2, 0), b"counted".to_vec(), 3600).unwrap();
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        local
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"counted".to_vec(), 3600)
+            .unwrap();
 
         let report = contact_counted(
-            &local, None, &format!("127.0.0.1:{}", addr.port()), Some(&log), Kind::Gateway,
-        ).unwrap();
+            &local,
+            None,
+            &format!("127.0.0.1:{}", addr.port()),
+            Some(&log),
+            Kind::Gateway,
+        )
+        .unwrap();
 
         assert_eq!(report.sent, 1, "the queued bundle must be counted as sent");
         assert!(report.peer.as_uri().contains("ipn:2.0"));
@@ -370,8 +390,16 @@ mod tests {
         assert_eq!(recs[0].sent, 1);
         assert!(recs[0].ok);
         // Gateway-kind filtering sees it; peer-kind filtering does not.
-        assert_eq!(log.lock().unwrap().summary_of(Kind::Gateway).unwrap().len(), 1);
-        assert!(log.lock().unwrap().summary_of(Kind::Peer).unwrap().is_empty());
+        assert_eq!(
+            log.lock().unwrap().summary_of(Kind::Gateway).unwrap().len(),
+            1
+        );
+        assert!(log
+            .lock()
+            .unwrap()
+            .summary_of(Kind::Peer)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -384,9 +412,16 @@ mod tests {
 
         let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
         let local = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap()));
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
 
-        let res = contact_counted(&local, None, &format!("127.0.0.1:{port}"), Some(&log), Kind::Gateway);
+        let res = contact_counted(
+            &local,
+            None,
+            &format!("127.0.0.1:{port}"),
+            Some(&log),
+            Kind::Gateway,
+        );
         assert!(matches!(res, Err(GatewayError::Connect(_))));
 
         let recs = log.lock().unwrap().contacts_since(0).unwrap();

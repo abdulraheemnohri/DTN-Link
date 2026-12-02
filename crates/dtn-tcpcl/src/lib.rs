@@ -44,7 +44,9 @@ impl std::fmt::Display for FrameError {
 }
 impl std::error::Error for FrameError {}
 impl From<std::io::Error> for FrameError {
-    fn from(e: std::io::Error) -> Self { FrameError::Io(e) }
+    fn from(e: std::io::Error) -> Self {
+        FrameError::Io(e)
+    }
 }
 
 pub type FrameResult<T> = Result<T, FrameError>;
@@ -58,10 +60,16 @@ pub fn write_frame(stream: &mut TcpStream, bytes: &[u8]) -> FrameResult<()> {
 pub fn read_frame(stream: &mut TcpStream) -> FrameResult<Vec<u8>> {
     let mut len_buf = [0u8; 4];
     let n = stream.read(&mut len_buf)?;
-    if n == 0 { return Err(FrameError::Closed); }
+    if n == 0 {
+        return Err(FrameError::Closed);
+    }
     let len = u32::from_be_bytes(len_buf);
-    if len == 0 { return Err(FrameError::Closed); }
-    if len > MAX_FRAME { return Err(FrameError::TooLarge(len)); }
+    if len == 0 {
+        return Err(FrameError::Closed);
+    }
+    if len > MAX_FRAME {
+        return Err(FrameError::TooLarge(len));
+    }
     let mut buf = vec![0u8; len as usize];
     stream.read_exact(&mut buf)?;
     Ok(buf)
@@ -90,7 +98,14 @@ mod tests {
             got
         });
         let mut client = TcpStream::connect(addr).unwrap();
-        let bundle = Bundle::new(Eid::dtn("a"), Eid::dtn("b"), b"over tcp".to_vec(), 3600, 1, 1);
+        let bundle = Bundle::new(
+            Eid::dtn("a"),
+            Eid::dtn("b"),
+            b"over tcp".to_vec(),
+            3600,
+            1,
+            1,
+        );
         write_frame(&mut client, &bundle.encode()).unwrap();
         write_end_of_batch(&mut client).unwrap();
         let received = server.join().unwrap();

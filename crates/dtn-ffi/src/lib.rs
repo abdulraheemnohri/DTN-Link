@@ -507,9 +507,7 @@ pub unsafe extern "C" fn dtn_app_resolve_contact(
         None => return std::ptr::null_mut(),
     };
     let eid = match with_app(handle, |app| {
-        app.db
-            .resolve_alias(alias)
-            .map_err(AppError::from)
+        app.db.resolve_alias(alias).map_err(AppError::from)
     }) {
         Some(e) => e,
         None => return std::ptr::null_mut(),
@@ -590,9 +588,7 @@ pub unsafe extern "C" fn dtn_app_message_confirmed(
 /// # Safety
 /// `handle` must be a live handle or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn dtn_app_poll_inbox_with_receipts(
-    handle: *mut AppHandle,
-) -> *mut c_char {
+pub unsafe extern "C" fn dtn_app_poll_inbox_with_receipts(handle: *mut AppHandle) -> *mut c_char {
     let (msgs, receipts) = match with_app(handle, |mut app| app.poll_inbox_with_receipts()) {
         Some(v) => v,
         None => return std::ptr::null_mut(),
@@ -622,7 +618,11 @@ pub unsafe extern "C" fn dtn_app_poll_inbox_with_receipts(
             )
         })
         .collect();
-    let json = format!(r#"{{"messages":[{}],"receipts":[{}]}}"#, items.join(","), acks.join(","));
+    let json = format!(
+        r#"{{"messages":[{}],"receipts":[{}]}}"#,
+        items.join(","),
+        acks.join(",")
+    );
     match CString::new(json) {
         Ok(cs) => cs.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -660,7 +660,8 @@ pub unsafe extern "C" fn dtn_app_send_file(
         }
     };
     with_app(handle, |mut app| {
-        app.send_file(&eid, std::path::Path::new(p), lifetime).map(|m| m.id)
+        app.send_file(&eid, std::path::Path::new(p), lifetime)
+            .map(|m| m.id)
     })
     .map(|id| id as c_longlong)
     .unwrap_or(-1)
@@ -865,7 +866,10 @@ mod tests {
             assert!(dtn_app_open(1, std::ptr::null(), 0).is_null());
             assert!(last_error().contains("db_path is null"));
 
-            assert_eq!(dtn_app_send(std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), 60), -1);
+            assert_eq!(
+                dtn_app_send(std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), 60),
+                -1
+            );
             assert!(last_error().contains("null app handle"));
 
             assert!(dtn_app_eid(std::ptr::null_mut()).is_null());
@@ -873,8 +877,14 @@ mod tests {
             assert!(dtn_app_conversations(std::ptr::null_mut()).is_null());
             assert!(dtn_app_history(std::ptr::null_mut(), std::ptr::null()).is_null());
             assert_eq!(dtn_app_unread_total(std::ptr::null_mut()), -1);
-            assert_eq!(dtn_app_mark_read(std::ptr::null_mut(), std::ptr::null()), -1);
-            assert_eq!(dtn_app_add_contact(std::ptr::null_mut(), std::ptr::null(), std::ptr::null()), -1);
+            assert_eq!(
+                dtn_app_mark_read(std::ptr::null_mut(), std::ptr::null()),
+                -1
+            );
+            assert_eq!(
+                dtn_app_add_contact(std::ptr::null_mut(), std::ptr::null(), std::ptr::null()),
+                -1
+            );
             assert!(dtn_app_resolve_contact(std::ptr::null_mut(), std::ptr::null()).is_null());
 
             // Closing NULL is a documented no-op.
@@ -928,7 +938,13 @@ mod tests {
             let wire_both: Vec<Vec<u8>> = {
                 let handle = &*a;
                 let app = handle.app.lock().unwrap();
-                app.node.store.all().unwrap().iter().map(|r| r.data.clone()).collect()
+                app.node
+                    .store
+                    .all()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.data.clone())
+                    .collect()
             };
             for wire in &wire_both {
                 let handle = &*b;
@@ -936,12 +952,25 @@ mod tests {
                 assert!(app.node.receive(wire).unwrap().is_some());
             }
             let poll = take_string(dtn_app_poll_inbox(b));
-            assert_eq!(poll.matches(r#""direction":"in""#).count(), 2, "poll: {poll}");
+            assert_eq!(
+                poll.matches(r#""direction":"in""#).count(),
+                2,
+                "poll: {poll}"
+            );
 
             // B acknowledges through the C ABI; the second ack sends nothing.
             assert_eq!(dtn_app_mark_read(b, peer.as_ptr()), 2);
-            assert_eq!(dtn_app_send_read_receipts(b, peer.as_ptr(), 3600), 2, "two acks, receipt: {}", last_error());
-            assert_eq!(dtn_app_send_read_receipts(b, peer.as_ptr(), 3600), 0, "idempotent, no second bundle");
+            assert_eq!(
+                dtn_app_send_read_receipts(b, peer.as_ptr(), 3600),
+                2,
+                "two acks, receipt: {}",
+                last_error()
+            );
+            assert_eq!(
+                dtn_app_send_read_receipts(b, peer.as_ptr(), 3600),
+                0,
+                "idempotent, no second bundle"
+            );
 
             // Carrying the receipt back to A's inbox.
             let wire_receipt = {
@@ -955,7 +984,11 @@ mod tests {
                     .map(|r| r.data.clone())
                     .find(|d| {
                         dtn_bpv7::Bundle::decode(d)
-                            .map(|x| x.payload().map(|p| p.starts_with(b"DTNR1")).unwrap_or(false))
+                            .map(|x| {
+                                x.payload()
+                                    .map(|p| p.starts_with(b"DTNR1"))
+                                    .unwrap_or(false)
+                            })
                             .unwrap_or(false)
                     })
                     .expect("the DTNR1 receipt bundle is in the store")
@@ -968,7 +1001,10 @@ mod tests {
 
             // The combined poll reports the receipt, never a chat row.
             let combined = take_string(dtn_app_poll_inbox_with_receipts(a));
-            assert!(combined.contains(r#""messages":[]"#), "no receipt chat rows: {combined}");
+            assert!(
+                combined.contains(r#""messages":[]"#),
+                "no receipt chat rows: {combined}"
+            );
             let from_needle = format!(r#""from":"{eid_b}""#);
             assert!(combined.contains(&from_needle), "combined: {combined}");
             assert!(combined.contains(r#""confirmed":2"#));
@@ -979,7 +1015,11 @@ mod tests {
             assert!(hist.contains("one") && hist.contains("two"));
             assert_eq!(dtn_app_message_confirmed(a, 1), 1);
             assert_eq!(dtn_app_message_confirmed(a, 2), 1);
-            assert_eq!(dtn_app_message_confirmed(a, 9999), 0, "unknown row is not confirmed");
+            assert_eq!(
+                dtn_app_message_confirmed(a, 9999),
+                0,
+                "unknown row is not confirmed"
+            );
 
             dtn_app_close(a);
             dtn_app_close(b);
@@ -991,7 +1031,8 @@ mod tests {
     #[test]
     fn ffi_attachment_send_and_extract_over_the_c_abi() {
         let (dba, dbb) = (tmp_db("att-ffi-a"), tmp_db("att-ffi-b"));
-        let src = std::env::temp_dir().join(format!("dtn-ffi-att-src-{}-261.bin", std::process::id()));
+        let src =
+            std::env::temp_dir().join(format!("dtn-ffi-att-src-{}-261.bin", std::process::id()));
         std::fs::write(&src, b"payload bytes").unwrap();
         unsafe {
             let a = dtn_app_open(13, CString::new(dba.as_str()).unwrap().as_ptr(), 0);
@@ -1017,7 +1058,8 @@ mod tests {
             let poll = take_string(dtn_app_poll_inbox(b));
             assert!(poll.contains("[attachment: "), "poll: {poll}");
 
-            let dest = std::env::temp_dir().join(format!("dtn-ffi-att-out-{}-261", std::process::id()));
+            let dest =
+                std::env::temp_dir().join(format!("dtn-ffi-att-out-{}-261", std::process::id()));
             std::fs::create_dir_all(&dest).unwrap();
             let dest_c = CString::new(dest.to_string_lossy().into_owned()).unwrap();
             let extracted = dtn_app_extract_attachment(b, 1, dest_c.as_ptr());
@@ -1041,18 +1083,33 @@ mod tests {
     #[test]
     fn ffi_receipt_and_attachment_null_protocol() {
         unsafe {
-            assert_eq!(dtn_app_send_read_receipts(std::ptr::null_mut(), std::ptr::null(), 60), -1);
+            assert_eq!(
+                dtn_app_send_read_receipts(std::ptr::null_mut(), std::ptr::null(), 60),
+                -1
+            );
             assert_eq!(dtn_app_message_confirmed(std::ptr::null_mut(), 1), -1);
-            assert_eq!(dtn_app_send_file(std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), 60), -1);
+            assert_eq!(
+                dtn_app_send_file(std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), 60),
+                -1
+            );
             assert!(dtn_app_poll_inbox_with_receipts(std::ptr::null_mut()).is_null());
-            assert!(dtn_app_extract_attachment(std::ptr::null_mut(), 1, std::ptr::null()).is_null());
+            assert!(
+                dtn_app_extract_attachment(std::ptr::null_mut(), 1, std::ptr::null()).is_null()
+            );
             assert!(last_error().contains("null app handle"));
 
             // NULL strings on a live handle are errors, not crashes.
-            let h = dtn_app_open(15, CString::new(tmp_db("null-ffi").as_str()).unwrap().as_ptr(), 0);
+            let h = dtn_app_open(
+                15,
+                CString::new(tmp_db("null-ffi").as_str()).unwrap().as_ptr(),
+                0,
+            );
             assert!(!h.is_null());
             assert_eq!(dtn_app_send_read_receipts(h, std::ptr::null(), 60), -1);
-            assert_eq!(dtn_app_send_file(h, std::ptr::null(), std::ptr::null(), 60), -1);
+            assert_eq!(
+                dtn_app_send_file(h, std::ptr::null(), std::ptr::null(), 60),
+                -1
+            );
             assert!(dtn_app_extract_attachment(h, 1, std::ptr::null()).is_null());
             dtn_app_close(h);
         }

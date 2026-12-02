@@ -130,7 +130,9 @@ impl KeyChange {
 
     /// Verify the announcement against a candidate OLD (trusted) key.
     pub fn verify_signature(&self, trusted: &VerifyingKey) -> bool {
-        trusted.verify(&self.signed_bytes(), &self.signature).is_ok()
+        trusted
+            .verify(&self.signed_bytes(), &self.signature)
+            .is_ok()
     }
 
     /// Wire encoding:
@@ -171,7 +173,12 @@ impl KeyChange {
         let mut sb = [0u8; 64];
         sb.copy_from_slice(&bytes[i..i + 64]);
         let signature = Signature::from_bytes(&sb);
-        Ok(KeyChange { eid, new_key, rotated_at, signature })
+        Ok(KeyChange {
+            eid,
+            new_key,
+            rotated_at,
+            signature,
+        })
     }
 }
 
@@ -182,7 +189,8 @@ impl Keyring {
             "CREATE TABLE IF NOT EXISTS trusted_keys (
                eid TEXT PRIMARY KEY,
                pubkey BLOB NOT NULL,
-               added_at INTEGER NOT NULL);")?;
+               added_at INTEGER NOT NULL);",
+        )?;
         Ok(Keyring { conn })
     }
 
@@ -194,19 +202,28 @@ impl Keyring {
     /// new row was inserted (false if an existing key was replaced).
     pub fn put(&mut self, eid: &str, key: &VerifyingKey) -> Result<bool, rusqlite::Error> {
         let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let existing = self.get(eid)?;
         self.conn.execute(
             "INSERT INTO trusted_keys (eid, pubkey, added_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(eid) DO UPDATE SET pubkey = ?2, added_at = ?3",
-            params![eid, key.as_bytes().to_vec(), now as i64])?;
+            params![eid, key.as_bytes().to_vec(), now as i64],
+        )?;
         Ok(existing.is_none())
     }
 
     pub fn get(&self, eid: &str) -> Result<Option<VerifyingKey>, rusqlite::Error> {
-        let raw: Option<Vec<u8>> = self.conn.query_row(
-            "SELECT pubkey FROM trusted_keys WHERE eid = ?1",
-            params![eid], |r| r.get(0)).map(Some).or_else(|e| match e {
+        let raw: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT pubkey FROM trusted_keys WHERE eid = ?1",
+                params![eid],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => Ok(None),
                 other => Err(other),
             })?;
@@ -215,9 +232,9 @@ impl Keyring {
             Some(bytes) if bytes.len() == 32 => {
                 let mut arr = [0u8; 32];
                 arr.copy_from_slice(&bytes);
-                VerifyingKey::from_bytes(&arr).map(Some).map_err(|e| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-                })
+                VerifyingKey::from_bytes(&arr)
+                    .map(Some)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
             }
             Some(_) => Err(rusqlite::Error::InvalidQuery),
         }
@@ -249,13 +266,16 @@ impl Keyring {
     }
 
     pub fn remove(&mut self, eid: &str) -> Result<bool, rusqlite::Error> {
-        let n = self.conn.execute("DELETE FROM trusted_keys WHERE eid = ?1", params![eid])?;
+        let n = self
+            .conn
+            .execute("DELETE FROM trusted_keys WHERE eid = ?1", params![eid])?;
         Ok(n == 1)
     }
 
     pub fn list(&self) -> Result<Vec<TrustedKey>, rusqlite::Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT eid, pubkey, added_at FROM trusted_keys ORDER BY eid")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT eid, pubkey, added_at FROM trusted_keys ORDER BY eid")?;
         let rows = stmt.query_map([], |r| {
             let bytes: Vec<u8> = r.get(1)?;
             Ok(TrustedKey {
@@ -268,7 +288,8 @@ impl Keyring {
     }
 
     pub fn count(&self) -> Result<i64, rusqlite::Error> {
-        self.conn.query_row("SELECT COUNT(*) FROM trusted_keys", [], |r| r.get(0))
+        self.conn
+            .query_row("SELECT COUNT(*) FROM trusted_keys", [], |r| r.get(0))
     }
 }
 
@@ -287,13 +308,23 @@ pub enum KeyringVerifyOutcome {
     MultipleIntegrityBlocks,
 }
 
-pub fn verify_signed_bundle(bundle: &dtn_bpv7::Bundle, keyring: &Keyring) -> Result<KeyringVerifyOutcome, rusqlite::Error> {
+pub fn verify_signed_bundle(
+    bundle: &dtn_bpv7::Bundle,
+    keyring: &Keyring,
+) -> Result<KeyringVerifyOutcome, rusqlite::Error> {
     use dtn_bpsec::VerifyOutcome;
     let source = bundle.primary.source_node.as_uri();
     let Some(key) = keyring.get(&source)? else {
         // Distinguish "no BIB" from "unknown source" before reporting.
-        let has_bib = bundle.blocks.iter().any(|b| b.type_code == dtn_bpsec::BIB_TYPE_CODE);
-        return Ok(if has_bib { KeyringVerifyOutcome::UnknownSource } else { KeyringVerifyOutcome::NoIntegrityBlock });
+        let has_bib = bundle
+            .blocks
+            .iter()
+            .any(|b| b.type_code == dtn_bpsec::BIB_TYPE_CODE);
+        return Ok(if has_bib {
+            KeyringVerifyOutcome::UnknownSource
+        } else {
+            KeyringVerifyOutcome::NoIntegrityBlock
+        });
     };
     Ok(match dtn_bpsec::verify_bundle(bundle, &key) {
         VerifyOutcome::Valid => KeyringVerifyOutcome::Valid,
@@ -310,11 +341,20 @@ mod tests {
     use dtn_bpv7::{Bundle, Eid};
     use dtn_identity::NodeIdentity;
 
-    fn keyring() -> Keyring { Keyring::open_in_memory().unwrap() }
+    fn keyring() -> Keyring {
+        Keyring::open_in_memory().unwrap()
+    }
 
     fn identity_and_bundle(n: u64, signed: bool) -> (NodeIdentity, Bundle) {
         let id = NodeIdentity::generate(n);
-        let b = Bundle::new(id.eid.clone(), Eid::dtn("b"), b"trusted message".to_vec(), 3600, 1, 1000);
+        let b = Bundle::new(
+            id.eid.clone(),
+            Eid::dtn("b"),
+            b"trusted message".to_vec(),
+            3600,
+            1,
+            1000,
+        );
         let b = if signed { sign_bundle(&b, &id) } else { b };
         (id, b)
     }
@@ -373,7 +413,10 @@ mod tests {
         let mut k = keyring();
         let (id, b) = identity_and_bundle(7, true);
         k.put(&id.eid.as_uri(), &id.public_key()).unwrap();
-        assert_eq!(verify_signed_bundle(&b, &k).unwrap(), KeyringVerifyOutcome::Valid);
+        assert_eq!(
+            verify_signed_bundle(&b, &k).unwrap(),
+            KeyringVerifyOutcome::Valid
+        );
     }
 
     #[test]
@@ -384,14 +427,20 @@ mod tests {
         if let Some(p) = b.blocks.iter_mut().find(|x| x.type_code == 1) {
             p.data = b"evil".to_vec();
         }
-        assert_eq!(verify_signed_bundle(&b, &k).unwrap(), KeyringVerifyOutcome::Invalid);
+        assert_eq!(
+            verify_signed_bundle(&b, &k).unwrap(),
+            KeyringVerifyOutcome::Invalid
+        );
     }
 
     #[test]
     fn verify_unknown_source() {
         let k = keyring();
         let (_, b) = identity_and_bundle(42, true);
-        assert_eq!(verify_signed_bundle(&b, &k).unwrap(), KeyringVerifyOutcome::UnknownSource);
+        assert_eq!(
+            verify_signed_bundle(&b, &k).unwrap(),
+            KeyringVerifyOutcome::UnknownSource
+        );
         let _ = BIB_TYPE_CODE;
     }
 
@@ -400,7 +449,10 @@ mod tests {
         let mut k = keyring();
         let (id, b) = identity_and_bundle(7, false);
         k.put(&id.eid.as_uri(), &id.public_key()).unwrap();
-        assert_eq!(verify_signed_bundle(&b, &k).unwrap(), KeyringVerifyOutcome::NoIntegrityBlock);
+        assert_eq!(
+            verify_signed_bundle(&b, &k).unwrap(),
+            KeyringVerifyOutcome::NoIntegrityBlock
+        );
     }
 
     #[test]
@@ -429,23 +481,39 @@ mod tests {
         k.put(&eid, &id.public_key()).unwrap();
         assert_eq!(k.check(&eid, &id.public_key()).unwrap(), TofuCheck::Match);
         let other = NodeIdentity::generate(6);
-        assert_eq!(k.check(&eid, &other.public_key()).unwrap(), TofuCheck::Mismatch);
+        assert_eq!(
+            k.check(&eid, &other.public_key()).unwrap(),
+            TofuCheck::Mismatch
+        );
     }
 
     #[test]
     fn key_change_sign_and_verify() {
         let old = NodeIdentity::from_seed(5, [9u8; 32]);
         let new = NodeIdentity::from_seed(5, [10u8; 32]); // same EID, new key
-        let kc = KeyChange::sign(&old.eid.as_uri(), &old.signing_key(), &new.public_key(), 1700);
+        let kc = KeyChange::sign(
+            &old.eid.as_uri(),
+            &old.signing_key(),
+            &new.public_key(),
+            1700,
+        );
         assert!(kc.verify_signature(&old.public_key()));
-        assert!(!kc.verify_signature(&new.public_key()), "must verify against the OLD key only");
+        assert!(
+            !kc.verify_signature(&new.public_key()),
+            "must verify against the OLD key only"
+        );
     }
 
     #[test]
     fn key_change_wire_roundtrip() {
         let old = NodeIdentity::from_seed(5, [9u8; 32]);
         let new = NodeIdentity::from_seed(5, [10u8; 32]);
-        let kc = KeyChange::sign(&old.eid.as_uri(), &old.signing_key(), &new.public_key(), 1750);
+        let kc = KeyChange::sign(
+            &old.eid.as_uri(),
+            &old.signing_key(),
+            &new.public_key(),
+            1750,
+        );
         let wire = kc.encode();
         let decoded = KeyChange::decode(&wire).unwrap();
         assert_eq!(decoded, kc);
@@ -457,9 +525,13 @@ mod tests {
         assert_eq!(KeyChange::decode(b"nope"), Err(KeyChangeError::Malformed));
         let old = NodeIdentity::from_seed(5, [9u8; 32]);
         let new = NodeIdentity::from_seed(5, [10u8; 32]);
-        let wire = KeyChange::sign(&old.eid.as_uri(), &old.signing_key(), &new.public_key(), 1).encode();
+        let wire =
+            KeyChange::sign(&old.eid.as_uri(), &old.signing_key(), &new.public_key(), 1).encode();
         // Truncated.
-        assert_eq!(KeyChange::decode(&wire[..wire.len() - 1]), Err(KeyChangeError::Malformed));
+        assert_eq!(
+            KeyChange::decode(&wire[..wire.len() - 1]),
+            Err(KeyChangeError::Malformed)
+        );
         // Trailing byte.
         let mut extra = wire.clone();
         extra.push(0);
@@ -494,7 +566,11 @@ mod tests {
         // Signed by a key that is NOT the currently trusted one.
         let forged = KeyChange::sign(&eid, &attacker.signing_key(), &new.public_key(), 1800);
         assert_eq!(k.rotate(&forged).unwrap(), KeyRotation::InvalidSignature);
-        assert_eq!(k.get(&eid).unwrap().unwrap(), old.public_key(), "store must be untouched");
+        assert_eq!(
+            k.get(&eid).unwrap().unwrap(),
+            old.public_key(),
+            "store must be untouched"
+        );
 
         // Valid rotation, then an unknown EID: nothing to rotate from.
         let kc = KeyChange::sign(&eid, &old.signing_key(), &new.public_key(), 1800);

@@ -44,7 +44,11 @@ impl SatelliteGateway {
 
     /// Contacts currently inside their window at `now` (unix secs).
     pub fn open_contacts(&self, now: u64) -> Vec<&PlannedContact> {
-        self.plan.contacts.iter().filter(|c| c.is_open(now)).collect()
+        self.plan
+            .contacts
+            .iter()
+            .filter(|c| c.is_open(now))
+            .collect()
     }
 
     /// Seconds until the next window opens (None if nothing is
@@ -81,7 +85,10 @@ impl SatelliteGateway {
                 Err(e) => {
                     // Mid-pass the peer may be briefly down; report
                     // and try again at the next window.
-                    eprintln!("[satellite] contact with {} during pass failed: {e}", pc.addr);
+                    eprintln!(
+                        "[satellite] contact with {} during pass failed: {e}",
+                        pc.addr
+                    );
                 }
             }
         }
@@ -107,10 +114,7 @@ impl SatelliteGateway {
                 // re-checking so we do not spin inside one window.
                 std::thread::sleep(Duration::from_secs(1));
             } else {
-                let wait = self
-                    .next_pass_in(now)
-                    .unwrap_or(60)
-                    .clamp(1, 60);
+                let wait = self.next_pass_in(now).unwrap_or(60).clamp(1, 60);
                 std::thread::sleep(Duration::from_secs(wait));
             }
         }
@@ -162,7 +166,11 @@ mod tests {
         // started: no contact may be attempted.
         let report = gw.run_pass(&mem_node(1), None, now);
         assert!(report.contacts.is_empty(), "closed window must not contact");
-        assert_eq!(report.next_pass_in, Some(3600), "must report time to next pass");
+        assert_eq!(
+            report.next_pass_in,
+            Some(3600),
+            "must report time to next pass"
+        );
 
         // And run_pass() must not have consumed the station's one
         // accepted connection: the same pass window still works later.
@@ -187,8 +195,16 @@ mod tests {
         )]));
 
         let local = mem_node(1);
-        local.lock().unwrap().send(Eid::ipn(2, 0), b"payload one".to_vec(), 3600).unwrap();
-        local.lock().unwrap().send(Eid::ipn(2, 0), b"payload two".to_vec(), 3600).unwrap();
+        local
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"payload one".to_vec(), 3600)
+            .unwrap();
+        local
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"payload two".to_vec(), 3600)
+            .unwrap();
 
         let report = gw.run_pass(&local, None, now);
         assert_eq!(report.contacts.len(), 1);
@@ -220,8 +236,16 @@ mod tests {
             PlannedContact::windowed("203.0.113.2:4556", now + 100, now + 140),
             PlannedContact::always("203.0.113.3:4556"),
         ]));
-        assert_eq!(gw.next_pass_in(now), Some(100), "earliest future window wins");
-        assert_eq!(gw.open_contacts(now).len(), 1, "always-open contact is open");
+        assert_eq!(
+            gw.next_pass_in(now),
+            Some(100),
+            "earliest future window wins"
+        );
+        assert_eq!(
+            gw.open_contacts(now).len(),
+            1,
+            "always-open contact is open"
+        );
     }
 
     #[test]

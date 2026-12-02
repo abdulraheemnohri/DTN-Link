@@ -200,8 +200,16 @@ impl Message {
         let mut out = Vec::new();
         out.push((self.message_type() << 4) | (self.header_flags() & 0x0f));
         match self {
-            Message::SessInit { flags, keepalive, eid }
-            | Message::SessAck { flags, keepalive, eid } => {
+            Message::SessInit {
+                flags,
+                keepalive,
+                eid,
+            }
+            | Message::SessAck {
+                flags,
+                keepalive,
+                eid,
+            } => {
                 out.extend_from_slice(&flags.to_be_bytes());
                 out.extend_from_slice(&keepalive.to_be_bytes());
                 sdnv::encode_into(eid.len() as u64, &mut out);
@@ -209,19 +217,31 @@ impl Message {
             }
             Message::SessRefuse { reason } | Message::MsgReject { reason } => out.push(*reason),
             Message::Keepalive => {}
-            Message::XferInit { transfer_id, length } => {
+            Message::XferInit {
+                transfer_id,
+                length,
+            } => {
                 sdnv::encode_into(*transfer_id, &mut out);
                 sdnv::encode_into(*length, &mut out);
             }
-            Message::XferRefuse { transfer_id, reason } => {
+            Message::XferRefuse {
+                transfer_id,
+                reason,
+            } => {
                 sdnv::encode_into(*transfer_id, &mut out);
                 out.push(*reason);
             }
-            Message::XferAck { transfer_id, received, .. } => {
+            Message::XferAck {
+                transfer_id,
+                received,
+                ..
+            } => {
                 sdnv::encode_into(*transfer_id, &mut out);
                 sdnv::encode_into(*received, &mut out);
             }
-            Message::XferSegment { transfer_id, data, .. } => {
+            Message::XferSegment {
+                transfer_id, data, ..
+            } => {
                 sdnv::encode_into(*transfer_id, &mut out);
                 sdnv::encode_into(data.len() as u64, &mut out);
                 out.extend_from_slice(data);
@@ -249,8 +269,7 @@ impl Message {
                 }
                 let contact_flags =
                     u64::from_be_bytes(body[0..8].try_into().expect("fixed 8 octets"));
-                let keepalive =
-                    u16::from_be_bytes(body[8..10].try_into().expect("fixed 2 octets"));
+                let keepalive = u16::from_be_bytes(body[8..10].try_into().expect("fixed 2 octets"));
                 let (elen, rest) = split_sdnv(&body[10..])?;
                 let eid_len = elen as usize;
                 if rest.len() < eid_len {
@@ -258,9 +277,17 @@ impl Message {
                 }
                 let eid = rest[..eid_len].to_vec();
                 if mtype == MSG_SESS_INIT {
-                    Message::SessInit { flags: contact_flags, keepalive, eid }
+                    Message::SessInit {
+                        flags: contact_flags,
+                        keepalive,
+                        eid,
+                    }
                 } else {
-                    Message::SessAck { flags: contact_flags, keepalive, eid }
+                    Message::SessAck {
+                        flags: contact_flags,
+                        keepalive,
+                        eid,
+                    }
                 }
             }
             MSG_SESS_REFUSE => Message::SessRefuse { reason: body[0] },
@@ -269,19 +296,29 @@ impl Message {
             MSG_XFER_INIT => {
                 let (transfer_id, rest) = split_sdnv(body)?;
                 let (length, _) = split_sdnv(rest)?;
-                Message::XferInit { transfer_id, length }
+                Message::XferInit {
+                    transfer_id,
+                    length,
+                }
             }
             MSG_XFER_REFUSE => {
                 let (transfer_id, rest) = split_sdnv(body)?;
                 match rest.first() {
-                    Some(&r) => Message::XferRefuse { transfer_id, reason: r },
+                    Some(&r) => Message::XferRefuse {
+                        transfer_id,
+                        reason: r,
+                    },
                     None => return Err(SessionError::Protocol("short XFER_REFUSE")),
                 }
             }
             MSG_XFER_ACK => {
                 let (transfer_id, rest) = split_sdnv(body)?;
                 let (received, _) = split_sdnv(rest)?;
-                Message::XferAck { transfer_id, ack_flags: flags, received }
+                Message::XferAck {
+                    transfer_id,
+                    ack_flags: flags,
+                    received,
+                }
             }
             MSG_XFER_SEGMENT => {
                 let (transfer_id, rest) = split_sdnv(body)?;
@@ -289,7 +326,11 @@ impl Message {
                 if rest.len() as u64 != dlen {
                     return Err(SessionError::Protocol("segment length mismatch"));
                 }
-                Message::XferSegment { transfer_id, flags, data: rest.to_vec() }
+                Message::XferSegment {
+                    transfer_id,
+                    flags,
+                    data: rest.to_vec(),
+                }
             }
             MSG_SESS_TERM => match body.first() {
                 Some(&r) => Message::SessTerm { flags, reason: r },
@@ -444,7 +485,9 @@ impl<S: Read + Write> Session<S> {
             eid: self.local_eid.clone(),
         })?;
         match self.read_message()? {
-            Message::SessAck { flags, keepalive, .. } => {
+            Message::SessAck {
+                flags, keepalive, ..
+            } => {
                 self.peer_contact_flags = flags;
                 let _ = keepalive; // already negotiated from SESS_INIT
                 Ok(())
@@ -495,10 +538,16 @@ impl<S: Read + Write> Session<S> {
             return Err(SessionError::Refused(reason));
         }
         if mtype != MSG_SESS_INIT {
-            return Err(SessionError::Protocol("expected SESS_INIT as first message"));
+            return Err(SessionError::Protocol(
+                "expected SESS_INIT as first message",
+            ));
         }
         match self.read_message_body(head[5])? {
-            Message::SessInit { flags, keepalive, eid } => {
+            Message::SessInit {
+                flags,
+                keepalive,
+                eid,
+            } => {
                 self.peer_contact_flags = flags;
                 self.peer_eid = eid;
                 self.negotiated_keepalive = self.negotiated_keepalive.min(keepalive);
@@ -527,27 +576,49 @@ impl<S: Read + Write> Session<S> {
                 let elen = self.read_sdnv()? as usize;
                 let eid = self.read_exact_n(elen)?;
                 if mtype == MSG_SESS_INIT {
-                    Message::SessInit { flags: contact_flags, keepalive, eid }
+                    Message::SessInit {
+                        flags: contact_flags,
+                        keepalive,
+                        eid,
+                    }
                 } else {
-                    Message::SessAck { flags: contact_flags, keepalive, eid }
+                    Message::SessAck {
+                        flags: contact_flags,
+                        keepalive,
+                        eid,
+                    }
                 }
             }
-            MSG_SESS_REFUSE => Message::SessRefuse { reason: self.read_u8()? },
+            MSG_SESS_REFUSE => Message::SessRefuse {
+                reason: self.read_u8()?,
+            },
             MSG_KEEPALIVE => Message::Keepalive,
-            MSG_MSG_REJECT => Message::MsgReject { reason: self.read_u8()? },
+            MSG_MSG_REJECT => Message::MsgReject {
+                reason: self.read_u8()?,
+            },
             MSG_XFER_INIT => {
                 let transfer_id = self.read_sdnv()?;
                 let length = self.read_sdnv()?;
-                Message::XferInit { transfer_id, length }
+                Message::XferInit {
+                    transfer_id,
+                    length,
+                }
             }
             MSG_XFER_REFUSE => {
                 let transfer_id = self.read_sdnv()?;
-                Message::XferRefuse { transfer_id, reason: self.read_u8()? }
+                Message::XferRefuse {
+                    transfer_id,
+                    reason: self.read_u8()?,
+                }
             }
             MSG_XFER_ACK => {
                 let transfer_id = self.read_sdnv()?;
                 let received = self.read_sdnv()?;
-                Message::XferAck { transfer_id, ack_flags: flags, received }
+                Message::XferAck {
+                    transfer_id,
+                    ack_flags: flags,
+                    received,
+                }
             }
             MSG_XFER_SEGMENT => {
                 let transfer_id = self.read_sdnv()?;
@@ -558,7 +629,11 @@ impl<S: Read + Write> Session<S> {
                     ));
                 }
                 let data = self.read_exact_n(dlen as usize)?;
-                Message::XferSegment { transfer_id, flags, data }
+                Message::XferSegment {
+                    transfer_id,
+                    flags,
+                    data,
+                }
             }
             MSG_SESS_TERM => {
                 let reason = self.read_u8()?;
@@ -580,11 +655,18 @@ impl<S: Read + Write> Session<S> {
         let header = self.read_u8()?;
         let msg = self.read_message_body(header)?;
         Ok(match msg {
-            Message::XferInit { transfer_id, length } => {
+            Message::XferInit {
+                transfer_id,
+                length,
+            } => {
                 self.incoming = Some((transfer_id, length, Vec::new()));
                 None
             }
-            Message::XferSegment { transfer_id, flags, data } => {
+            Message::XferSegment {
+                transfer_id,
+                flags,
+                data,
+            } => {
                 let (id, length, have) = match self.incoming.as_ref() {
                     Some((id, length, buf)) => (*id, *length, buf.len()),
                     None => {
@@ -637,12 +719,21 @@ impl<S: Read + Write> Session<S> {
                     None
                 }
             }
-            Message::XferAck { transfer_id, received, .. } => {
-                Some(Event::Acked { transfer_id, received })
-            }
-            Message::XferRefuse { transfer_id, reason } => {
-                Some(Event::Refused { transfer_id, reason })
-            }
+            Message::XferAck {
+                transfer_id,
+                received,
+                ..
+            } => Some(Event::Acked {
+                transfer_id,
+                received,
+            }),
+            Message::XferRefuse {
+                transfer_id,
+                reason,
+            } => Some(Event::Refused {
+                transfer_id,
+                reason,
+            }),
             Message::Keepalive => Some(Event::Keepalive),
             Message::SessTerm { flags, reason } => Some(Event::Terminated { flags, reason }),
             Message::MsgReject { reason } => Some(Event::Rejected { reason }),
@@ -714,16 +805,45 @@ mod tests {
     #[test]
     fn message_roundtrips() {
         let msgs = vec![
-            Message::SessInit { flags: CF_SEGMENT_ACK, keepalive: 30, eid: b"dtn://node-a".to_vec() },
-            Message::SessAck { flags: CF_BUNDLE_REFUSAL, keepalive: 15, eid: b"ipn:2.0".to_vec() },
-            Message::SessRefuse { reason: REFUSE_VERSION },
+            Message::SessInit {
+                flags: CF_SEGMENT_ACK,
+                keepalive: 30,
+                eid: b"dtn://node-a".to_vec(),
+            },
+            Message::SessAck {
+                flags: CF_BUNDLE_REFUSAL,
+                keepalive: 15,
+                eid: b"ipn:2.0".to_vec(),
+            },
+            Message::SessRefuse {
+                reason: REFUSE_VERSION,
+            },
             Message::Keepalive,
-            Message::MsgReject { reason: REJECT_UNKNOWN_TYPE },
-            Message::XferInit { transfer_id: 7, length: 0x1234 },
-            Message::XferRefuse { transfer_id: 7, reason: 0x03 },
-            Message::XferAck { transfer_id: 7, ack_flags: FLAG_SEG_START | FLAG_SEG_END, received: 0x1234 },
-            Message::XferSegment { transfer_id: 7, flags: FLAG_SEG_START | FLAG_SEG_END, data: b"payload bytes".to_vec() },
-            Message::SessTerm { flags: 0, reason: TERM_OTHER },
+            Message::MsgReject {
+                reason: REJECT_UNKNOWN_TYPE,
+            },
+            Message::XferInit {
+                transfer_id: 7,
+                length: 0x1234,
+            },
+            Message::XferRefuse {
+                transfer_id: 7,
+                reason: 0x03,
+            },
+            Message::XferAck {
+                transfer_id: 7,
+                ack_flags: FLAG_SEG_START | FLAG_SEG_END,
+                received: 0x1234,
+            },
+            Message::XferSegment {
+                transfer_id: 7,
+                flags: FLAG_SEG_START | FLAG_SEG_END,
+                data: b"payload bytes".to_vec(),
+            },
+            Message::SessTerm {
+                flags: 0,
+                reason: TERM_OTHER,
+            },
         ];
         for m in &msgs {
             assert_eq!(&Message::decode(&m.encode()).unwrap(), m);
@@ -797,7 +917,10 @@ mod tests {
         let mut acked = false;
         while !acked {
             match active.pump().unwrap() {
-                Some(Event::Acked { transfer_id, received }) => {
+                Some(Event::Acked {
+                    transfer_id,
+                    received,
+                }) => {
                     assert_eq!(transfer_id, tid);
                     assert_eq!(received, b"first bundle".len() as u64);
                     acked = true;
@@ -880,7 +1003,10 @@ mod tests {
         let mut acked = false;
         while !acked {
             match active.pump().unwrap() {
-                Some(Event::Acked { transfer_id, received }) => {
+                Some(Event::Acked {
+                    transfer_id,
+                    received,
+                }) => {
                     assert_eq!(transfer_id, tid);
                     assert_eq!(received, data.len() as u64);
                     acked = true;
@@ -965,9 +1091,20 @@ mod tests {
         });
         writer.handshake(true).unwrap();
         for m in [
-            Message::XferInit { transfer_id: 1, length: 6 },
-            Message::XferSegment { transfer_id: 1, flags: 0, data: b"abc".to_vec() },
-            Message::XferSegment { transfer_id: 1, flags: FLAG_SEG_END, data: b"def".to_vec() },
+            Message::XferInit {
+                transfer_id: 1,
+                length: 6,
+            },
+            Message::XferSegment {
+                transfer_id: 1,
+                flags: 0,
+                data: b"abc".to_vec(),
+            },
+            Message::XferSegment {
+                transfer_id: 1,
+                flags: FLAG_SEG_END,
+                data: b"def".to_vec(),
+            },
         ] {
             writer.write_msg(&m).unwrap();
         }
@@ -987,9 +1124,20 @@ mod tests {
         });
         writer.handshake(true).unwrap();
         for m in [
-            Message::XferInit { transfer_id: 2, length: 6 },
-            Message::XferSegment { transfer_id: 2, flags: FLAG_SEG_START, data: b"abc".to_vec() },
-            Message::XferSegment { transfer_id: 2, flags: FLAG_SEG_START, data: b"def".to_vec() },
+            Message::XferInit {
+                transfer_id: 2,
+                length: 6,
+            },
+            Message::XferSegment {
+                transfer_id: 2,
+                flags: FLAG_SEG_START,
+                data: b"abc".to_vec(),
+            },
+            Message::XferSegment {
+                transfer_id: 2,
+                flags: FLAG_SEG_START,
+                data: b"def".to_vec(),
+            },
         ] {
             writer.write_msg(&m).unwrap();
         }
@@ -1010,9 +1158,20 @@ mod tests {
         });
         writer.handshake(true).unwrap();
         for m in [
-            Message::XferInit { transfer_id: 3, length: 5 },
-            Message::XferSegment { transfer_id: 3, flags: FLAG_SEG_START, data: b"abcd".to_vec() },
-            Message::XferSegment { transfer_id: 3, flags: 0, data: b"xx".to_vec() },
+            Message::XferInit {
+                transfer_id: 3,
+                length: 5,
+            },
+            Message::XferSegment {
+                transfer_id: 3,
+                flags: FLAG_SEG_START,
+                data: b"abcd".to_vec(),
+            },
+            Message::XferSegment {
+                transfer_id: 3,
+                flags: 0,
+                data: b"xx".to_vec(),
+            },
         ] {
             writer.write_msg(&m).unwrap();
         }
@@ -1033,9 +1192,20 @@ mod tests {
         });
         writer.handshake(true).unwrap();
         for m in [
-            Message::XferInit { transfer_id: 4, length: 10 },
-            Message::XferSegment { transfer_id: 4, flags: FLAG_SEG_START, data: b"abcde".to_vec() },
-            Message::XferSegment { transfer_id: 4, flags: FLAG_SEG_END, data: b"xy".to_vec() },
+            Message::XferInit {
+                transfer_id: 4,
+                length: 10,
+            },
+            Message::XferSegment {
+                transfer_id: 4,
+                flags: FLAG_SEG_START,
+                data: b"abcde".to_vec(),
+            },
+            Message::XferSegment {
+                transfer_id: 4,
+                flags: FLAG_SEG_END,
+                data: b"xy".to_vec(),
+            },
         ] {
             writer.write_msg(&m).unwrap();
         }
@@ -1056,9 +1226,20 @@ mod tests {
         });
         writer.handshake(true).unwrap();
         for m in [
-            Message::XferInit { transfer_id: 5, length: 6 },
-            Message::XferSegment { transfer_id: 5, flags: FLAG_SEG_START, data: b"abc".to_vec() },
-            Message::XferSegment { transfer_id: 5, flags: 0, data: b"def".to_vec() },
+            Message::XferInit {
+                transfer_id: 5,
+                length: 6,
+            },
+            Message::XferSegment {
+                transfer_id: 5,
+                flags: FLAG_SEG_START,
+                data: b"abc".to_vec(),
+            },
+            Message::XferSegment {
+                transfer_id: 5,
+                flags: 0,
+                data: b"def".to_vec(),
+            },
         ] {
             writer.write_msg(&m).unwrap();
         }

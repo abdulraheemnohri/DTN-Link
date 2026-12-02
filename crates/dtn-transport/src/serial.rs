@@ -24,10 +24,7 @@ pub fn open(path: &str, baud: u32) -> std::io::Result<Box<dyn serialport::Serial
         .timeout(Duration::from_millis(200))
         .open()
         .map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("serialport {path}: {e}"),
-            )
+            std::io::Error::new(std::io::ErrorKind::Other, format!("serialport {path}: {e}"))
         })
 }
 

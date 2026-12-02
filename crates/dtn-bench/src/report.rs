@@ -20,7 +20,12 @@ impl BenchReport {
         total_bytes: u64,
         elapsed: Duration,
     ) -> Self {
-        BenchReport { name: name.into(), iterations, total_bytes, elapsed }
+        BenchReport {
+            name: name.into(),
+            iterations,
+            total_bytes,
+            elapsed,
+        }
     }
 
     /// Operations per second over the whole run.

@@ -131,7 +131,11 @@ fn parse_epoch(field: &str) -> Result<f64, String> {
     let year2: i64 = s[..2]
         .parse()
         .map_err(|_| format!("invalid epoch year: {field:?}"))?;
-    let year: i64 = if year2 < 57 { 2000 + year2 } else { 1900 + year2 };
+    let year: i64 = if year2 < 57 {
+        2000 + year2
+    } else {
+        1900 + year2
+    };
     let doy: f64 = s[2..]
         .parse()
         .map_err(|_| format!("invalid epoch day-of-year: {field:?}"))?;
@@ -182,8 +186,10 @@ impl Tle {
         let raan: f64 = parse_num(field(l2, 17, 25, "RAAN")?, "RAAN")?;
         let ecc_str = field(l2, 26, 33, "eccentricity")?.trim();
         let eccentricity: f64 = parse_num(&format!("0.{ecc_str}"), "eccentricity")?;
-        let arg_perigee: f64 =
-            parse_num(field(l2, 34, 42, "argument of perigee")?, "argument of perigee")?;
+        let arg_perigee: f64 = parse_num(
+            field(l2, 34, 42, "argument of perigee")?,
+            "argument of perigee",
+        )?;
         let mean_anomaly: f64 = parse_num(field(l2, 43, 51, "mean anomaly")?, "mean anomaly")?;
         let mean_motion: f64 = parse_num(field(l2, 52, 63, "mean motion")?, "mean motion")?;
 
@@ -331,7 +337,10 @@ impl GroundStation {
             return Err(format!("latitude {} out of range [-90, 90]", self.lat_deg));
         }
         if !(-180.0..=180.0).contains(&self.lon_deg) {
-            return Err(format!("longitude {} out of range [-180, 180]", self.lon_deg));
+            return Err(format!(
+                "longitude {} out of range [-180, 180]",
+                self.lon_deg
+            ));
         }
         if !(-90.0..=90.0).contains(&self.min_elevation_deg) {
             return Err(format!(
@@ -345,7 +354,11 @@ impl GroundStation {
     fn ecef(&self) -> [f64; 3] {
         let (la, lo) = (self.lat_deg * DEG, self.lon_deg * DEG);
         let r = EARTH_RADIUS_KM + self.alt_km;
-        [r * la.cos() * lo.cos(), r * la.cos() * lo.sin(), r * la.sin()]
+        [
+            r * la.cos() * lo.cos(),
+            r * la.cos() * lo.sin(),
+            r * la.sin(),
+        ]
     }
 
     fn up(&self) -> [f64; 3] {
@@ -403,9 +416,7 @@ impl Predictor {
     fn gmst_rad(unix: f64) -> f64 {
         let jd = unix / 86_400.0 + 2_440_587.5;
         let t = (jd - 2_451_545.0) / 36_525.0;
-        let s = 67_310.548_41
-            + (8_766_00.0 * 3_600.0 + 8_640_184.812_866) * t
-            + 0.093_104 * t * t
+        let s = 67_310.548_41 + (8_766_00.0 * 3_600.0 + 8_640_184.812_866) * t + 0.093_104 * t * t
             - 6.2e-6 * t * t * t;
         s.rem_euclid(86_400.0) * (PI / 43_200.0) // seconds -> radians
     }
@@ -529,7 +540,9 @@ impl Predictor {
                 }
             } else if in_pass {
                 in_pass = false;
-                let end = self.crossing(t - COARSE_STEP_S, t, min).clamp(from, horizon);
+                let end = self
+                    .crossing(t - COARSE_STEP_S, t, min)
+                    .clamp(from, horizon);
                 if (end - start).abs() >= 1.0 {
                     passes.push(Pass {
                         start: start as u64,
@@ -676,8 +689,14 @@ mod tests {
         let p = Predictor::new(&tle, &gs).unwrap();
         let e1 = p.elevation_at(1_730_010_000.0);
         let e2 = p.elevation_at(1_730_010_000.0 + 3_600.0);
-        assert!(e1 > 80.0, "directly overhead at the sub-satellite point: {e1}");
-        assert!((e1 - e2).abs() < 1.0, "GEO elevation must not drift: {e1} vs {e2}");
+        assert!(
+            e1 > 80.0,
+            "directly overhead at the sub-satellite point: {e1}"
+        );
+        assert!(
+            (e1 - e2).abs() < 1.0,
+            "GEO elevation must not drift: {e1} vs {e2}"
+        );
     }
 
     #[test]
@@ -709,7 +728,10 @@ mod tests {
             passes.len()
         );
         for w in &passes {
-            assert!(w.duration_s() >= 1, "windows are bounded and non-degenerate");
+            assert!(
+                w.duration_s() >= 1,
+                "windows are bounded and non-degenerate"
+            );
             assert!(
                 w.duration_s() <= 1_200,
                 "a ~500 km pass is under 20 min: {}",
@@ -734,15 +756,23 @@ mod tests {
             (1..=12).contains(&passes.len()),
             "the ISS crosses Berlin roughly 2-6 times/day; got {}: {:?}",
             passes.len(),
-            passes.iter().map(|pp| (pp.start, pp.end)).collect::<Vec<_>>()
+            passes
+                .iter()
+                .map(|pp| (pp.start, pp.end))
+                .collect::<Vec<_>>()
         );
         for w in &passes {
-            assert!(w.duration_s() >= 30, "an ISS pass at elev >= 10 deg lasts >= 45 s");
+            assert!(
+                w.duration_s() >= 30,
+                "an ISS pass at elev >= 10 deg lasts >= 45 s"
+            );
             assert!(w.duration_s() <= 720);
             // The recorded maximum elevation is real: at the quoted
             // maximum, the model must agree (within the scan step).
-            assert!(p.elevation_at(w.start as f64 + w.duration_s() as f64 / 2.0)
-                > gs.min_elevation_deg - 2.0);
+            assert!(
+                p.elevation_at(w.start as f64 + w.duration_s() as f64 / 2.0)
+                    > gs.min_elevation_deg - 2.0
+            );
         }
     }
 
@@ -953,10 +983,7 @@ mod tests {
             let th = Predictor::gmst_rad(t);
             let (st, ct) = (th.sin(), th.cos());
             let b = [r[0] * ct + r[1] * st, -r[0] * st + r[1] * ct, r[2]];
-            let d = ((a[0] - b[0]).powi(2)
-                + (a[1] - b[1]).powi(2)
-                + (a[2] - b[2]).powi(2))
-                .sqrt();
+            let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
             // Both models carry the same secular J2 rates, so the
             // gap is bounded by the Brouwer/Kozai element difference
             // plus the periodic corrections (tens of km).

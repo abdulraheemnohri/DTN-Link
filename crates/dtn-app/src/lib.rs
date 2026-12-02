@@ -127,13 +127,19 @@ impl std::fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 impl From<rusqlite::Error> for AppError {
-    fn from(e: rusqlite::Error) -> Self { AppError::Storage(e) }
+    fn from(e: rusqlite::Error) -> Self {
+        AppError::Storage(e)
+    }
 }
 impl From<NodeError> for AppError {
-    fn from(e: NodeError) -> Self { AppError::Node(e) }
+    fn from(e: NodeError) -> Self {
+        AppError::Node(e)
+    }
 }
 impl From<std::io::Error> for AppError {
-    fn from(e: std::io::Error) -> Self { AppError::Io(e) }
+    fn from(e: std::io::Error) -> Self {
+        AppError::Io(e)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -166,7 +172,7 @@ impl AppDatabase {
              CREATE TABLE IF NOT EXISTS attachments (
                message_id INTEGER PRIMARY KEY,
                filename TEXT NOT NULL,
-               content BLOB NOT NULL);"
+               content BLOB NOT NULL);",
         )?;
         // Older databases migrate in place (Phase 24): a fresh schema
         // already carries confirmed_read, so the duplicate-column error
@@ -248,7 +254,14 @@ impl AppDatabase {
         self.conn.execute(
             "INSERT INTO messages (peer, direction, body, created_at, bundle_key, read)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![peer, direction.as_str(), body, created_at as i64, bundle_key, read],
+            params![
+                peer,
+                direction.as_str(),
+                body,
+                created_at as i64,
+                bundle_key,
+                read
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -312,9 +325,7 @@ impl AppDatabase {
 
     pub fn message_count(&self) -> Result<usize, rusqlite::Error> {
         self.conn
-            .query_row("SELECT COUNT(*) FROM messages", [], |r| {
-                r.get::<_, i64>(0)
-            })
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
             .map(|c| c as usize)
     }
 
@@ -458,7 +469,12 @@ impl App {
     /// The message is recorded in the conversation immediately; the
     /// bundle sits in the store until a contact (daemon, gateway,
     /// adapter) carries it out — that is DTN, not a bug.
-    pub fn send_text(&mut self, peer: &Eid, body: &str, lifetime: u64) -> Result<Message, AppError> {
+    pub fn send_text(
+        &mut self,
+        peer: &Eid,
+        body: &str,
+        lifetime: u64,
+    ) -> Result<Message, AppError> {
         let bundle = self
             .node
             .send(peer.clone(), body.as_bytes().to_vec(), lifetime)?;
@@ -511,10 +527,17 @@ impl App {
         if content.len() > attachments::MAX_CONTENT_BYTES {
             return Err(AppError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!("attachment too large ({} bytes, max {})", content.len(), attachments::MAX_CONTENT_BYTES),
+                format!(
+                    "attachment too large ({} bytes, max {})",
+                    content.len(),
+                    attachments::MAX_CONTENT_BYTES
+                ),
             )));
         }
-        let att = Attachment { filename: filename.clone(), content };
+        let att = Attachment {
+            filename: filename.clone(),
+            content,
+        };
         let body = attachments::marker(&att.filename, att.content.len());
         let bundle = self.node.send(peer.clone(), att.encode(), lifetime)?;
         let key = bundle_key(&bundle.id());
@@ -549,10 +572,15 @@ impl App {
             return Ok(0);
         }
         let keys: Vec<String> = pending.iter().map(|(_, k)| k.clone()).collect();
-        let receipt = ReadReceipt::new(keys.clone(), dtn_storage::now())
-            .map_err(|e| AppError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())))?;
+        let receipt = ReadReceipt::new(keys.clone(), dtn_storage::now()).map_err(|e| {
+            AppError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                e.to_string(),
+            ))
+        })?;
         self.node.send(peer.clone(), receipt.encode(), lifetime)?;
-        self.db.confirm_inbound(&pending.iter().map(|(id, _)| *id).collect::<Vec<_>>())?;
+        self.db
+            .confirm_inbound(&pending.iter().map(|(id, _)| *id).collect::<Vec<_>>())?;
         Ok(keys.len())
     }
 
@@ -732,7 +760,12 @@ impl App {
 /// The bundle identity key used for message<->bundle correlation,
 /// matching dtn-storage's internal key format.
 fn bundle_key(id: &dtn_bpv7::BundleId) -> String {
-    format!("{}|{}|{}", id.source.as_uri(), id.creation_ts.0, id.creation_ts.1)
+    format!(
+        "{}|{}|{}",
+        id.source.as_uri(),
+        id.creation_ts.0,
+        id.creation_ts.1
+    )
 }
 
 #[cfg(test)]
@@ -768,9 +801,7 @@ mod tests {
         let db = tmp_db("outbox");
         {
             let mut app = App::open(1, &db, Strategy::Epidemic).unwrap();
-            let m = app
-                .send_text(&Eid::dtn("bob"), "hello bob", 3600)
-                .unwrap();
+            let m = app.send_text(&Eid::dtn("bob"), "hello bob", 3600).unwrap();
             assert_eq!(m.direction, Direction::Out);
             assert_eq!(m.body, "hello bob");
             assert!(m.bundle_key.is_some());
@@ -857,10 +888,10 @@ mod tests {
         {
             let mut app = App::open(3, &db, Strategy::Epidemic).unwrap();
             assert!(app.db.add_contact("alice", "dtn://alice-node").unwrap());
-            assert!(!app
-                .db
-                .add_contact("alice", "dtn://alice-node-2")
-                .unwrap(), "re-adding updates, not inserts");
+            assert!(
+                !app.db.add_contact("alice", "dtn://alice-node-2").unwrap(),
+                "re-adding updates, not inserts"
+            );
             assert_eq!(
                 app.db.resolve_alias("alice").unwrap().as_deref(),
                 Some("dtn://alice-node-2")
@@ -905,7 +936,10 @@ mod tests {
         {
             let app = App::open(5, &db, Strategy::Epidemic).unwrap();
             assert_eq!(app.db.message_count().unwrap(), 1);
-            assert_eq!(app.db.resolve_alias("bob").unwrap().as_deref(), Some("dtn://bob"));
+            assert_eq!(
+                app.db.resolve_alias("bob").unwrap().as_deref(),
+                Some("dtn://bob")
+            );
             let hist = app.history("dtn://bob").unwrap();
             assert_eq!(hist[0].body, "persist me");
         }
@@ -937,8 +971,14 @@ mod tests {
 
     #[test]
     fn direction_roundtrip() {
-        assert_eq!(Direction::parse(Direction::Out.as_str()), Some(Direction::Out));
-        assert_eq!(Direction::parse(Direction::In.as_str()), Some(Direction::In));
+        assert_eq!(
+            Direction::parse(Direction::Out.as_str()),
+            Some(Direction::Out)
+        );
+        assert_eq!(
+            Direction::parse(Direction::In.as_str()),
+            Some(Direction::In)
+        );
         assert_eq!(Direction::parse("sideways"), None);
     }
 
@@ -949,7 +989,9 @@ mod tests {
             let mut a = App::open(8, &db_a, Strategy::Epidemic).unwrap();
             let mut b = App::open(9, &db_b, Strategy::Epidemic).unwrap();
             // Raw bytes through the node engine (not send_text).
-            a.node.send(b.eid(), vec![0xff, 0xfe, b'o', b'k'], 3600).unwrap();
+            a.node
+                .send(b.eid(), vec![0xff, 0xfe, b'o', b'k'], 3600)
+                .unwrap();
             let wire = a.node.store.all().unwrap()[0].data.clone();
             b.node.receive(&wire).unwrap();
             let new = b.poll_inbox().unwrap();
@@ -963,7 +1005,8 @@ mod tests {
     #[test]
     fn attachment_file_delivery_two_nodes() {
         let (db_a, db_b) = (tmp_db("att-a"), tmp_db("att-b"));
-        let src = std::env::temp_dir().join(format!("dtn-app-att-src-{}-231.bin", std::process::id()));
+        let src =
+            std::env::temp_dir().join(format!("dtn-app-att-src-{}-231.bin", std::process::id()));
         let bytes: Vec<u8> = (0..=u8::MAX).chain([0u8; 64]).collect();
         std::fs::write(&src, &bytes).unwrap();
         {
@@ -972,8 +1015,12 @@ mod tests {
             let m = a.send_file(&b.eid(), &src, 3600).unwrap();
             assert_eq!(m.direction, Direction::Out);
             assert_eq!(bytes.len(), 320);
-            assert_eq!(m.body, "[attachment: dtn-app-att-src-".to_owned()
-                + &std::process::id().to_string() + "-231.bin (320 bytes)]");
+            assert_eq!(
+                m.body,
+                "[attachment: dtn-app-att-src-".to_owned()
+                    + &std::process::id().to_string()
+                    + "-231.bin (320 bytes)]"
+            );
             // The encoded bundle really carries the DTNA1 payload.
             let wire = a.node.store.all().unwrap()[0].data.clone();
             let sent = dtn_bpv7::Bundle::decode(&wire).unwrap();
@@ -984,11 +1031,15 @@ mod tests {
             assert_eq!(new.len(), 1);
             assert_eq!(new[0].body, m.body);
             let att = b.attachment_for(new[0].id).unwrap().unwrap();
-            assert_eq!(att.filename, src.file_name().unwrap().to_string_lossy().as_ref());
+            assert_eq!(
+                att.filename,
+                src.file_name().unwrap().to_string_lossy().as_ref()
+            );
             assert_eq!(att.content, bytes);
 
             // Extract writes the exact original bytes into dest_dir.
-            let dir = std::env::temp_dir().join(format!("dtn-app-att-out-{}-231", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("dtn-app-att-out-{}-231", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let out = b.extract_attachment(new[0].id, &dir).unwrap();
             assert_eq!(out.file_name().unwrap(), src.file_name().unwrap());
@@ -1010,11 +1061,15 @@ mod tests {
                 app.db.insert_attachment(1, "../evil.bin", b"bad").is_ok(),
                 "raw db insert is allowed (used to test the extract guard)"
             );
-            let dir = std::env::temp_dir().join(format!("dtn-app-att-evil-{}-231", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("dtn-app-att-evil-{}-231", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let err = app.extract_attachment(1, &dir).unwrap_err();
             assert!(matches!(err, AppError::Io(_)), "got: {err:?}");
-            assert!(!dir.join("evil.bin").exists(), "nothing may be written outside dest_dir");
+            assert!(
+                !dir.join("evil.bin").exists(),
+                "nothing may be written outside dest_dir"
+            );
             assert!(matches!(
                 app.extract_attachment(99, &dir).unwrap_err(),
                 AppError::NoSuchAttachment
@@ -1027,7 +1082,8 @@ mod tests {
     #[test]
     fn attachment_state_persists_across_reopen() {
         let db = tmp_db("att-persist");
-        let src = std::env::temp_dir().join(format!("dtn-app-att-src-{}-232.txt", std::process::id()));
+        let src =
+            std::env::temp_dir().join(format!("dtn-app-att-src-{}-232.txt", std::process::id()));
         std::fs::write(&src, b"persist me").unwrap();
         {
             let mut a = App::open(24, &db, Strategy::Epidemic).unwrap();
@@ -1090,10 +1146,8 @@ mod tests {
             );
             // The receipt payload really is DTNR1 with both keys.
             let all = b.node.store.all().unwrap();
-            let wire = find_bundle_with_payload(
-                all.iter().map(|r| r.data.clone()).collect(),
-                b"DTNR1",
-            );
+            let wire =
+                find_bundle_with_payload(all.iter().map(|r| r.data.clone()).collect(), b"DTNR1");
             let sent = dtn_bpv7::Bundle::decode(&wire).unwrap();
             assert_eq!(&sent.payload().unwrap()[..5], &b"DTNR1"[..]);
 
@@ -1141,7 +1195,13 @@ mod tests {
             b.poll_inbox().unwrap();
             b.send_read_receipts(&a.eid(), 3600).unwrap();
             let wire = find_bundle_with_payload(
-                b.node.store.all().unwrap().iter().map(|r| r.data.clone()).collect(),
+                b.node
+                    .store
+                    .all()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.data.clone())
+                    .collect(),
                 b"DTNR1",
             );
             a.node.receive(&wire).unwrap();
@@ -1191,9 +1251,17 @@ mod tests {
 
             // Corrupted receipt (bad magic byte) must degrade to lossy
             // text, never crash or silently disappear.
-            b.node.send(a.eid(), b"DTNR2garbage".to_vec(), 3600).unwrap();
+            b.node
+                .send(a.eid(), b"DTNR2garbage".to_vec(), 3600)
+                .unwrap();
             let wire = find_bundle_with_payload(
-                b.node.store.all().unwrap().iter().map(|r| r.data.clone()).collect(),
+                b.node
+                    .store
+                    .all()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.data.clone())
+                    .collect(),
                 b"DTNR2garbage",
             );
             a.node.receive(&wire).unwrap();
@@ -1222,11 +1290,19 @@ mod tests {
             // DTNA1: both decoders must route independently.
             b.send_read_receipts(&a.eid(), 3600).unwrap();
             assert!(
-                b.db.unacked_inbound_keys(&a.eid().as_uri()).unwrap().is_empty(),
+                b.db.unacked_inbound_keys(&a.eid().as_uri())
+                    .unwrap()
+                    .is_empty(),
                 "b's inbound rows are all acknowledged"
             );
             let wire = find_bundle_with_payload(
-                b.node.store.all().unwrap().iter().map(|r| r.data.clone()).collect(),
+                b.node
+                    .store
+                    .all()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.data.clone())
+                    .collect(),
                 b"DTNR1",
             );
             a.node.receive(&wire).unwrap();
@@ -1255,7 +1331,13 @@ mod tests {
             b.poll_inbox().unwrap();
             b.send_read_receipts(&a.eid(), 3600).unwrap();
             let wire = find_bundle_with_payload(
-                b.node.store.all().unwrap().iter().map(|r| r.data.clone()).collect(),
+                b.node
+                    .store
+                    .all()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.data.clone())
+                    .collect(),
                 b"DTNR1",
             );
             a.node.receive(&wire).unwrap();
@@ -1284,5 +1366,3 @@ mod tests {
         cleanup(&db);
     }
 }
-
-

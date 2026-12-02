@@ -48,7 +48,12 @@ fn load(a: &Arc<Mutex<Node>>, b_eid: Eid, bundles: u64, payload_size: usize) {
 /// Total encoded size of everything in a node's store (the wire bytes
 /// the next contact would push).
 fn stored_wire_bytes(n: &Node) -> u64 {
-    n.store.all().unwrap().iter().map(|r| r.data.len() as u64).sum()
+    n.store
+        .all()
+        .unwrap()
+        .iter()
+        .map(|r| r.data.len() as u64)
+        .sum()
 }
 
 /// One full TCPCL-lite contact over an in-memory duplex link with the
@@ -118,7 +123,10 @@ pub fn bench_tcp_contact(bundles: u64, payload_size: usize) -> std::io::Result<B
     server.join().unwrap();
 
     let delivered = node_b.lock().unwrap().inbox().unwrap().len() as u64;
-    assert_eq!(delivered, bundles, "every bundle must cross the TCP contact");
+    assert_eq!(
+        delivered, bundles,
+        "every bundle must cross the TCP contact"
+    );
     Ok(BenchReport::new(
         format!(
             "TCPCL-lite over loopback TCP ({} bundles x {} B)",
@@ -143,7 +151,11 @@ pub fn v4_exchange(
     sess.handshake(active)?;
     let peer_eid = {
         let raw = String::from_utf8_lossy(&sess.peer_eid).into_owned();
-        Eid::dtn(raw.trim().trim_start_matches("dtn://").trim_end_matches('/'))
+        Eid::dtn(
+            raw.trim()
+                .trim_start_matches("dtn://")
+                .trim_end_matches('/'),
+        )
     };
 
     let outbound = {
@@ -203,7 +215,10 @@ pub fn bench_tcpclv4_contact(bundles: u64, payload_size: usize) -> BenchReport {
     server.join().unwrap();
 
     let delivered = node_b.lock().unwrap().inbox().unwrap().len() as u64;
-    assert_eq!(delivered, bundles, "every bundle must cross the TCPCLv4 session");
+    assert_eq!(
+        delivered, bundles,
+        "every bundle must cross the TCPCLv4 session"
+    );
     BenchReport::new(
         format!(
             "TCPCLv4 session over loopback TCP ({} bundles x {} B)",
@@ -223,7 +238,9 @@ pub fn bench_tcp_contact_latency(samples: u64, payload_size: usize) -> LatencySa
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         for _ in 0..samples {
-            let Ok((mut stream, _)) = listener.accept() else { break };
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
             let node = mem_node(20);
             let _ = dtn_transport::exchange(&node, &mut stream);
         }

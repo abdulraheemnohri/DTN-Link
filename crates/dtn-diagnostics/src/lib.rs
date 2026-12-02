@@ -115,7 +115,11 @@ impl HealthReport {
         s.push_str(&format!("Store size:      {} bytes\n", self.store_bytes));
         s.push_str(&format!(
             "Status:          {}\n",
-            if self.healthy() { "HEALTHY" } else { "ATTENTION" }
+            if self.healthy() {
+                "HEALTHY"
+            } else {
+                "ATTENTION"
+            }
         ));
         if !self.expired_ids.is_empty() {
             s.push_str("Expired bundles (the daemon cleanup purges these):\n");
@@ -368,10 +372,24 @@ mod tests {
         let d = node.send(node.eid(), b"done".to_vec(), 3600).unwrap();
         node.store.mark_delivered(&d.id()).unwrap();
         // Expired bundle (created long ago with a short lifetime).
-        let old = Bundle::new(Eid::dtn("a"), Eid::dtn("other"), b"old".to_vec(), 10, 1, now - 1000);
+        let old = Bundle::new(
+            Eid::dtn("a"),
+            Eid::dtn("other"),
+            b"old".to_vec(),
+            10,
+            1,
+            now - 1000,
+        );
         node.store.put(&old).unwrap();
         // Expiring within the horizon (lifetime 60s).
-        let soon_b = Bundle::new(Eid::dtn("a"), Eid::dtn("other"), b"soon".to_vec(), 60, 2, now);
+        let soon_b = Bundle::new(
+            Eid::dtn("a"),
+            Eid::dtn("other"),
+            b"soon".to_vec(),
+            60,
+            2,
+            now,
+        );
         node.store.put(&soon_b).unwrap();
 
         let r = HealthReport::scan(&node, now, 3600).unwrap();
@@ -395,7 +413,8 @@ mod tests {
     fn health_scan_healthy_node() {
         let db = tmp_db("healthy");
         let mut node = Node::open(2, &db, Strategy::Epidemic).unwrap();
-        node.send(Eid::dtn("far"), b"queued".to_vec(), 3600).unwrap();
+        node.send(Eid::dtn("far"), b"queued".to_vec(), 3600)
+            .unwrap();
         let now = dtn_storage::now();
         let r = HealthReport::scan(&node, now, 60).unwrap();
         assert!(r.healthy());
@@ -428,20 +447,35 @@ mod tests {
     fn contact_log_records_and_summarizes() {
         let mut log = ContactLog::open_in_memory().unwrap();
         log.record(&ContactRecord {
-            peer: "ipn:2.0".into(), started_at: 1000,
-            direction: Direction::Outgoing, sent: 3, received: 0, ok: true,
+            peer: "ipn:2.0".into(),
+            started_at: 1000,
+            direction: Direction::Outgoing,
+            sent: 3,
+            received: 0,
+            ok: true,
             kind: Kind::Peer,
-        }).unwrap();
+        })
+        .unwrap();
         log.record(&ContactRecord {
-            peer: "ipn:2.0".into(), started_at: 2000,
-            direction: Direction::Incoming, sent: 0, received: 2, ok: true,
+            peer: "ipn:2.0".into(),
+            started_at: 2000,
+            direction: Direction::Incoming,
+            sent: 0,
+            received: 2,
+            ok: true,
             kind: Kind::Peer,
-        }).unwrap();
+        })
+        .unwrap();
         log.record(&ContactRecord {
-            peer: "ipn:9.0".into(), started_at: 3000,
-            direction: Direction::Outgoing, sent: 0, received: 0, ok: false,
+            peer: "ipn:9.0".into(),
+            started_at: 3000,
+            direction: Direction::Outgoing,
+            sent: 0,
+            received: 0,
+            ok: false,
             kind: Kind::Peer,
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(log.count().unwrap(), 3);
 
         let peers = log.summary().unwrap();
@@ -472,8 +506,14 @@ mod tests {
 
     #[test]
     fn direction_roundtrips() {
-        assert_eq!(Direction::parse(Direction::Incoming.as_str()), Some(Direction::Incoming));
-        assert_eq!(Direction::parse(Direction::Outgoing.as_str()), Some(Direction::Outgoing));
+        assert_eq!(
+            Direction::parse(Direction::Incoming.as_str()),
+            Some(Direction::Incoming)
+        );
+        assert_eq!(
+            Direction::parse(Direction::Outgoing.as_str()),
+            Some(Direction::Outgoing)
+        );
         assert_eq!(Direction::parse("bogus"), None);
     }
 
@@ -481,25 +521,43 @@ mod tests {
     fn kind_roundtrips_and_filters() {
         assert_eq!(Kind::parse(Kind::Peer.as_str()), Some(Kind::Peer));
         assert_eq!(Kind::parse(Kind::Gateway.as_str()), Some(Kind::Gateway));
-        assert_eq!(Kind::parse(Kind::Federation.as_str()), Some(Kind::Federation));
+        assert_eq!(
+            Kind::parse(Kind::Federation.as_str()),
+            Some(Kind::Federation)
+        );
         assert_eq!(Kind::parse("bogus"), None);
 
         let mut log = ContactLog::open_in_memory().unwrap();
         log.record(&ContactRecord {
-            peer: "ipn:2.0".into(), started_at: 1000,
-            direction: Direction::Outgoing, sent: 5, received: 1, ok: true,
+            peer: "ipn:2.0".into(),
+            started_at: 1000,
+            direction: Direction::Outgoing,
+            sent: 5,
+            received: 1,
+            ok: true,
             kind: Kind::Peer,
-        }).unwrap();
+        })
+        .unwrap();
         log.record(&ContactRecord {
-            peer: "ipn:10.0".into(), started_at: 2000,
-            direction: Direction::Outgoing, sent: 2, received: 0, ok: true,
+            peer: "ipn:10.0".into(),
+            started_at: 2000,
+            direction: Direction::Outgoing,
+            sent: 2,
+            received: 0,
+            ok: true,
             kind: Kind::Gateway,
-        }).unwrap();
+        })
+        .unwrap();
         log.record(&ContactRecord {
-            peer: "ipn:11.0".into(), started_at: 3000,
-            direction: Direction::Outgoing, sent: 1, received: 4, ok: false,
+            peer: "ipn:11.0".into(),
+            started_at: 3000,
+            direction: Direction::Outgoing,
+            sent: 1,
+            received: 4,
+            ok: false,
             kind: Kind::Federation,
-        }).unwrap();
+        })
+        .unwrap();
 
         let gw = log.summary_of(Kind::Gateway).unwrap();
         assert_eq!(gw.len(), 1);
@@ -522,10 +580,15 @@ mod tests {
         {
             let mut log = ContactLog::open(&db).unwrap();
             log.record(&ContactRecord {
-                peer: "ipn:5.0".into(), started_at: 42,
-                direction: Direction::Outgoing, sent: 1, received: 1, ok: true,
+                peer: "ipn:5.0".into(),
+                started_at: 42,
+                direction: Direction::Outgoing,
+                sent: 1,
+                received: 1,
+                ok: true,
                 kind: Kind::Peer,
-            }).unwrap();
+            })
+            .unwrap();
         }
         let log = ContactLog::open(&db).unwrap();
         assert_eq!(log.count().unwrap(), 1);
@@ -559,7 +622,11 @@ mod tests {
             .unwrap();
         }
         let log = ContactLog::open(&db).unwrap();
-        assert_eq!(log.count().unwrap(), 1, "old rows must survive the migration");
+        assert_eq!(
+            log.count().unwrap(),
+            1,
+            "old rows must survive the migration"
+        );
         let s = log.summary().unwrap();
         assert_eq!(s[0].peer, "ipn:3.0");
         assert_eq!(s[0].total_sent, 2);
@@ -569,10 +636,15 @@ mod tests {
         // New records with kinds can be added after the migration.
         let mut log = log;
         log.record(&ContactRecord {
-            peer: "ipn:10.0".into(), started_at: 9,
-            direction: Direction::Outgoing, sent: 1, received: 0, ok: true,
+            peer: "ipn:10.0".into(),
+            started_at: 9,
+            direction: Direction::Outgoing,
+            sent: 1,
+            received: 0,
+            ok: true,
             kind: Kind::Gateway,
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(log.summary_of(Kind::Gateway).unwrap().len(), 1);
         let _ = std::fs::remove_file(&db);
     }

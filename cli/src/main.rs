@@ -1,4 +1,3 @@
-
 use dtn_bpv7::{Bundle, Eid};
 use dtn_core::Node;
 use dtn_routing::Strategy;
@@ -7,18 +6,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 fn db_path() -> PathBuf {
-    let mut p = PathBuf::from(
-        std::env::var("DTN_LINK_HOME").unwrap_or_else(|_| ".dtn-link".into()),
-    );
+    let mut p =
+        PathBuf::from(std::env::var("DTN_LINK_HOME").unwrap_or_else(|_| ".dtn-link".into()));
     std::fs::create_dir_all(&p).ok();
     p.push("dtn.db");
     p
 }
 
 fn dtn_home() -> PathBuf {
-    let p = PathBuf::from(
-        std::env::var("DTN_LINK_HOME").unwrap_or_else(|_| ".dtn-link".into()),
-    );
+    let p = PathBuf::from(std::env::var("DTN_LINK_HOME").unwrap_or_else(|_| ".dtn-link".into()));
     std::fs::create_dir_all(&p).ok();
     p
 }
@@ -1165,13 +1161,14 @@ usage:
     }
 }
 
-
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 fn hex_to_32(s: &str) -> Option<[u8; 32]> {
     let s = s.trim();
-    if s.len() != 64 || !s.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
+    if s.len() != 64 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
     let mut out = [0u8; 32];
     for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
         let hi = (chunk[0] as char).to_digit(16).unwrap() as u8;

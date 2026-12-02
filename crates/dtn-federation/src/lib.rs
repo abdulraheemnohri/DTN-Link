@@ -106,8 +106,7 @@ impl RegionMap {
         let uri = eid.as_uri();
         let mut best: Option<(usize, &str)> = None;
         for (prefix, region) in &self.entries {
-            if uri.starts_with(prefix.as_str())
-                && best.map_or(true, |(len, _)| prefix.len() > len)
+            if uri.starts_with(prefix.as_str()) && best.map_or(true, |(len, _)| prefix.len() > len)
             {
                 best = Some((prefix.len(), region));
             }
@@ -248,7 +247,10 @@ impl Federation {
                     return Err(format!("line {}: unexpected extra field", i + 1));
                 }
                 if policies.iter().any(|(r, _)| r == &region) {
-                    return Err(format!("line {}: duplicate policy for region '{region}'", i + 1));
+                    return Err(format!(
+                        "line {}: duplicate policy for region '{region}'",
+                        i + 1
+                    ));
                 }
                 policies.push((region, policy));
             } else {
@@ -326,7 +328,9 @@ impl Federation {
     pub fn pending_regions(&self, node: &Node) -> Result<Vec<String>, NodeError> {
         let mut regions: Vec<String> = Vec::new();
         for row in node.store.all()? {
-            let Ok(bundle) = Bundle::decode(&row.data) else { continue };
+            let Ok(bundle) = Bundle::decode(&row.data) else {
+                continue;
+            };
             if node.store.is_delivered(&bundle.id()).unwrap_or(false) {
                 continue;
             }
@@ -488,7 +492,8 @@ mod tests {
 
     #[test]
     fn federation_plan_parse_roundtrip() {
-        let text = "# plan\nlocal field\nhq ipn:10.0 10.0.0.7:4556\nlab dtn://labgw 192.168.1.5:4556\n";
+        let text =
+            "# plan\nlocal field\nhq ipn:10.0 10.0.0.7:4556\nlab dtn://labgw 192.168.1.5:4556\n";
         let fed = Federation::parse(text).unwrap();
         assert_eq!(fed.local_region, "field");
         assert_eq!(
@@ -517,9 +522,15 @@ mod tests {
 
     #[test]
     fn federation_plan_parse_errors() {
-        assert!(Federation::parse("hq ipn:10.0 10.0.0.7:4556").is_err(), "no local line");
+        assert!(
+            Federation::parse("hq ipn:10.0 10.0.0.7:4556").is_err(),
+            "no local line"
+        );
         assert!(Federation::parse("local").is_err(), "local without region");
-        assert!(Federation::parse("local field\nhq ipn:10.0").is_err(), "missing addr");
+        assert!(
+            Federation::parse("local field\nhq ipn:10.0").is_err(),
+            "missing addr"
+        );
         assert!(
             Federation::parse("local field\nhq ipn:x.0 10.0.0.7:4556").is_err(),
             "bad ipn EID"
@@ -536,15 +547,25 @@ mod tests {
         let fed = Federation::parse(text).unwrap();
         assert_eq!(fed.policy_of("hq"), RegionPolicy::RequireSigned);
         assert_eq!(fed.policy_of("lab"), RegionPolicy::AllowPlain);
-        assert_eq!(fed.policy_of("unknown"), RegionPolicy::AllowPlain, "unset means allow-plain");
+        assert_eq!(
+            fed.policy_of("unknown"),
+            RegionPolicy::AllowPlain,
+            "unset means allow-plain"
+        );
 
         // Roundtrip through to_text preserves the policies.
         let again = Federation::parse(&fed.to_text()).unwrap();
         assert_eq!(again.policies, fed.policies);
 
         // Parse errors.
-        assert!(Federation::parse("local f\npolicy hq").is_err(), "policy without mode");
-        assert!(Federation::parse("local f\npolicy hq encrypted").is_err(), "unknown mode");
+        assert!(
+            Federation::parse("local f\npolicy hq").is_err(),
+            "policy without mode"
+        );
+        assert!(
+            Federation::parse("local f\npolicy hq encrypted").is_err(),
+            "unknown mode"
+        );
         assert!(
             Federation::parse("local f\npolicy hq require-signed extra").is_err(),
             "extra field"
@@ -598,7 +619,11 @@ mod tests {
             .unwrap();
 
         let report = fed.sweep(&island, None);
-        assert_eq!(report.successes.len(), 1, "the hq gateway must be contacted");
+        assert_eq!(
+            report.successes.len(),
+            1,
+            "the hq gateway must be contacted"
+        );
         assert_eq!(report.successes[0].0, "hq");
         assert!(report.failures.is_empty());
         assert!(report.skipped.is_empty());
@@ -682,7 +707,11 @@ mod tests {
             .unwrap();
 
         let report = fed.sweep(&island, None);
-        assert_eq!(report.successes.len(), 1, "the live lab gateway is contacted");
+        assert_eq!(
+            report.successes.len(),
+            1,
+            "the live lab gateway is contacted"
+        );
         assert_eq!(report.successes[0].0, "lab");
         assert_eq!(report.failures.len(), 1, "the dead hq gateway is reported");
         assert_eq!(report.failures[0].0, "hq");
@@ -714,8 +743,14 @@ mod tests {
 
         // No security context: the region is blocked, NOT contacted.
         let report = fed.sweep(&island, None);
-        assert!(report.successes.is_empty(), "a require-signed region must not be contacted without security");
-        assert!(report.failures.is_empty(), "blocking is a policy decision, not a failure");
+        assert!(
+            report.successes.is_empty(),
+            "a require-signed region must not be contacted without security"
+        );
+        assert!(
+            report.failures.is_empty(),
+            "blocking is a policy decision, not a failure"
+        );
         assert_eq!(report.blocked.len(), 1);
         assert_eq!(report.blocked[0].0, "hq");
         assert!(report.blocked[0].1.contains("require-signed"));
@@ -747,7 +782,11 @@ mod tests {
             .unwrap();
 
         let report = fed.sweep(&island, None);
-        assert_eq!(report.successes.len(), 1, "allow-plain regions contact normally");
+        assert_eq!(
+            report.successes.len(),
+            1,
+            "allow-plain regions contact normally"
+        );
         assert!(report.blocked.is_empty());
         assert_eq!(gateway_node.lock().unwrap().store.count().unwrap(), 1);
     }
@@ -769,8 +808,16 @@ mod tests {
         });
 
         let island = mem_node(1);
-        island.lock().unwrap().send(Eid::ipn(9, 0), b"logged federation".to_vec(), 3600).unwrap();
-        island.lock().unwrap().send(Eid::ipn(7, 0), b"for dead lab".to_vec(), 3600).unwrap();
+        island
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(9, 0), b"logged federation".to_vec(), 3600)
+            .unwrap();
+        island
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(7, 0), b"for dead lab".to_vec(), 3600)
+            .unwrap();
 
         let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
         let report = fed.sweep_logged(&island, None, Some(&log));
@@ -780,7 +827,10 @@ mod tests {
         let recs = log.lock().unwrap().contacts_since(0).unwrap();
         assert_eq!(recs.len(), 2, "success and failure must both be recorded");
         let ok = recs.iter().find(|r| r.ok).unwrap();
-        assert!(ok.peer.contains("ipn:10.0"), "success records the gateway hello EID");
+        assert!(
+            ok.peer.contains("ipn:10.0"),
+            "success records the gateway hello EID"
+        );
         assert_eq!(ok.sent, 1, "the bundle pushed to the hq gateway is counted");
         assert_eq!(ok.kind, Kind::Federation);
         let bad = recs.iter().find(|r| !r.ok).unwrap();
@@ -790,7 +840,12 @@ mod tests {
         // Kind filtering separates federation traffic from peers.
         let fed_only = log.lock().unwrap().summary_of(Kind::Federation).unwrap();
         assert_eq!(fed_only.len(), 2);
-        assert!(log.lock().unwrap().summary_of(Kind::Peer).unwrap().is_empty());
+        assert!(log
+            .lock()
+            .unwrap()
+            .summary_of(Kind::Peer)
+            .unwrap()
+            .is_empty());
 
         // The gateway really holds the bundle.
         assert_eq!(gateway_node.lock().unwrap().store.count().unwrap(), 1);

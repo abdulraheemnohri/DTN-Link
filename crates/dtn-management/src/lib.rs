@@ -113,7 +113,11 @@ impl NodeSnapshot {
         for key in metrics.keys() {
             validate_text(key, MAX_KEY_BYTES, MgmtError::KeyError)?;
         }
-        Ok(NodeSnapshot { node_eid, reported_at, metrics })
+        Ok(NodeSnapshot {
+            node_eid,
+            reported_at,
+            metrics,
+        })
     }
 
     /// Build a snapshot from the real state of a node: the store-wide
@@ -161,8 +165,15 @@ impl NodeSnapshot {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
-            5 + 2 + self.node_eid.len() + 8 + 2
-                + self.metrics.iter().map(|(k, _)| 2 + k.len() + 8).sum::<usize>(),
+            5 + 2
+                + self.node_eid.len()
+                + 8
+                + 2
+                + self
+                    .metrics
+                    .iter()
+                    .map(|(k, _)| 2 + k.len() + 8)
+                    .sum::<usize>(),
         );
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&(self.node_eid.len() as u16).to_be_bytes());
@@ -190,8 +201,8 @@ impl NodeSnapshot {
         if eid_len == 0 || eid_len > MAX_EID_BYTES || data.len() < idx + eid_len {
             return Err(MgmtError::EidError);
         }
-        let node_eid = std::str::from_utf8(&data[idx..idx + eid_len])
-            .map_err(|_| MgmtError::EidError)?;
+        let node_eid =
+            std::str::from_utf8(&data[idx..idx + eid_len]).map_err(|_| MgmtError::EidError)?;
         validate_text(node_eid, MAX_EID_BYTES, MgmtError::EidError)?;
         idx += eid_len;
         if data.len() < idx + 8 {
@@ -217,8 +228,8 @@ impl NodeSnapshot {
             if klen == 0 || klen > MAX_KEY_BYTES || data.len() < idx + klen {
                 return Err(MgmtError::KeyError);
             }
-            let key = std::str::from_utf8(&data[idx..idx + klen])
-                .map_err(|_| MgmtError::KeyError)?;
+            let key =
+                std::str::from_utf8(&data[idx..idx + klen]).map_err(|_| MgmtError::KeyError)?;
             validate_text(key, MAX_KEY_BYTES, MgmtError::KeyError)?;
             idx += klen;
             if data.len() < idx + 8 {
@@ -299,9 +310,9 @@ impl Inventory {
 
     /// All nodes in the inventory, ordered by EID.
     pub fn nodes(&self) -> Result<Vec<InventoryNode>, rusqlite::Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT node_eid, received_at, payload FROM mgmt_nodes ORDER BY node_eid",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT node_eid, received_at, payload FROM mgmt_nodes ORDER BY node_eid")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -360,18 +371,31 @@ impl Inventory {
         let mut s = String::new();
         let nodes = match self.nodes() {
             Ok(n) => n,
-            Err(e) => return format!("management inventory read failed: {e}
-"),
+            Err(e) => {
+                return format!(
+                    "management inventory read failed: {e}
+"
+                )
+            }
         };
-        s.push_str("=== DTN-Link network inventory ===
-");
-        s.push_str(&format!("Nodes:        {}
-", nodes.len()));
-        s.push_str(&format!("Stale after:  {max_age}s without a snapshot
-"));
+        s.push_str(
+            "=== DTN-Link network inventory ===
+",
+        );
+        s.push_str(&format!(
+            "Nodes:        {}
+",
+            nodes.len()
+        ));
+        s.push_str(&format!(
+            "Stale after:  {max_age}s without a snapshot
+"
+        ));
         if nodes.is_empty() {
-            s.push_str("(no snapshots collected yet)
-");
+            s.push_str(
+                "(no snapshots collected yet)
+",
+            );
             return s;
         }
         for n in &nodes {
@@ -385,24 +409,32 @@ impl Inventory {
                 now.saturating_sub(n.received_at)
             ));
             for (key, value) in &n.snapshot.metrics {
-                s.push_str(&format!("  {key}={value}
-"));
+                s.push_str(&format!(
+                    "  {key}={value}
+"
+                ));
             }
         }
         match self.totals() {
             Ok(totals) if !totals.is_empty() => {
-                s.push_str("
+                s.push_str(
+                    "
 Network totals:
-");
+",
+                );
                 for (key, value) in totals {
-                    s.push_str(&format!("  {key}={value}
-"));
+                    s.push_str(&format!(
+                        "  {key}={value}
+"
+                    ));
                 }
             }
             Ok(_) => {}
-            Err(e) => s.push_str(&format!("
+            Err(e) => s.push_str(&format!(
+                "
 Totals unavailable: {e}
-")),
+"
+            )),
         }
         s
     }
@@ -416,11 +448,7 @@ static TEST_DB_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn test_db_path(tag: &str) -> std::path::PathBuf {
     let n = TEST_DB_COUNTER.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
-        "dtn-mgmt-{}-{}-{tag}.db",
-        std::process::id(),
-        n
-    ))
+    std::env::temp_dir().join(format!("dtn-mgmt-{}-{}-{tag}.db", std::process::id(), n))
 }
 
 fn snap(eid: &str, at: u64, pairs: &[(&str, u64)]) -> NodeSnapshot {
@@ -439,7 +467,11 @@ mod tests {
 
     #[test]
     fn roundtrip_is_exact() {
-        let s = snap("dtn://node-a", 1_700_000_123, &[("bundles_total", 12), ("store_bytes", 4096)]);
+        let s = snap(
+            "dtn://node-a",
+            1_700_000_123,
+            &[("bundles_total", 12), ("store_bytes", 4096)],
+        );
         let d = NodeSnapshot::decode(&s.encode()).unwrap();
         assert_eq!(d, s);
         assert_eq!(d.metrics.len(), 2);
@@ -504,8 +536,12 @@ mod tests {
         );
         // control character in key
         let mut m: BTreeMap<String, u64> = BTreeMap::new();
-        m.insert("bad
-key".to_string(), 1u64);
+        m.insert(
+            "bad
+key"
+            .to_string(),
+            1u64,
+        );
         assert_eq!(
             NodeSnapshot::new("dtn://x".into(), 1, m).unwrap_err(),
             MgmtError::KeyError
@@ -547,8 +583,24 @@ key".to_string(), 1u64);
     #[test]
     fn stale_ids_and_totals_aggregate() {
         let inv = Inventory::open_in_memory().unwrap();
-        inv.ingest(&snap("dtn://a", 1000, &[("bundles_total", 5), ("pending_inbox", 2)]), 1000).unwrap();
-        inv.ingest(&snap("dtn://b", 1900, &[("bundles_total", 7), ("pending_inbox", 0)]), 1900).unwrap();
+        inv.ingest(
+            &snap(
+                "dtn://a",
+                1000,
+                &[("bundles_total", 5), ("pending_inbox", 2)],
+            ),
+            1000,
+        )
+        .unwrap();
+        inv.ingest(
+            &snap(
+                "dtn://b",
+                1900,
+                &[("bundles_total", 7), ("pending_inbox", 0)],
+            ),
+            1900,
+        )
+        .unwrap();
         let totals = inv.totals().unwrap();
         assert_eq!(totals.get("bundles_total"), Some(&12));
         assert_eq!(totals.get("pending_inbox"), Some(&2));
@@ -565,7 +617,8 @@ key".to_string(), 1u64);
         let path = test_db_path("scan");
         let node = Node::open(1, &path, Strategy::Epidemic).expect("node");
         let now = 1_700_000_000;
-        node.send(Eid::dtn("mgmt-peer"), b"ping".to_vec(), 3600).expect("send");
+        node.send(Eid::dtn("mgmt-peer"), b"ping".to_vec(), 3600)
+            .expect("send");
         let s = NodeSnapshot::scan_node(&node, None, now, 3600).expect("scan");
         assert_eq!(s.node_eid, node.eid().as_uri());
         assert_eq!(s.reported_at, now);

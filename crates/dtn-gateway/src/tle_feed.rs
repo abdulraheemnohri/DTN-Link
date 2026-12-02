@@ -79,7 +79,8 @@ impl TleFeed {
 
     /// The concrete URL for this feed's satellite.
     pub fn url(&self) -> String {
-        self.url_template.replace("{norad}", &self.norad_id.to_string())
+        self.url_template
+            .replace("{norad}", &self.norad_id.to_string())
     }
 
     /// Fail fast on misconfiguration: only HTTPS feeds are allowed
@@ -87,7 +88,10 @@ impl TleFeed {
     /// the clear) and the timeout must be positive.
     pub fn validate(&self) -> Result<(), String> {
         if !self.url_template.starts_with("https://") {
-            return Err(format!("TLE feed URL must use HTTPS: {}", self.url_template));
+            return Err(format!(
+                "TLE feed URL must use HTTPS: {}",
+                self.url_template
+            ));
         }
         if self.timeout_s == 0 {
             return Err("TLE feed timeout must be positive".into());
@@ -120,7 +124,10 @@ impl TleFeed {
             .map_err(|e| format!("TLE feed request failed: {e}"))?;
         let status = resp.status();
         if status != 200 {
-            return Err(format!("TLE feed returned HTTP {status} for {}", self.url()));
+            return Err(format!(
+                "TLE feed returned HTTP {status} for {}",
+                self.url()
+            ));
         }
         let mut body = String::new();
         resp.into_reader()
@@ -194,7 +201,10 @@ mod tests {
 
     fn cache_path(tag: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!("dtn-tle-feed-test-{tag}-{}.tle", std::process::id()));
+        p.push(format!(
+            "dtn-tle-feed-test-{tag}-{}.tle",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&p);
         p
     }
@@ -219,8 +229,12 @@ mod tests {
     #[test]
     fn only_https_feeds_validate() {
         assert!(TleFeed::celestrak(25_544).validate().is_ok());
-        assert!(TleFeed::new("http://example.net/{norad}", 1).validate().is_err());
-        assert!(TleFeed::new("ftp://example.net/{norad}", 1).validate().is_err());
+        assert!(TleFeed::new("http://example.net/{norad}", 1)
+            .validate()
+            .is_err());
+        assert!(TleFeed::new("ftp://example.net/{norad}", 1)
+            .validate()
+            .is_err());
         let mut zero = TleFeed::celestrak(25_544);
         zero.timeout_s = 0;
         assert!(zero.validate().is_err());

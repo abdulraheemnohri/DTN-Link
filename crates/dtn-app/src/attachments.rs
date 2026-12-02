@@ -48,10 +48,20 @@ impl std::fmt::Display for AttachmentError {
         match self {
             AttachmentError::TooShort => write!(f, "attachment payload truncated"),
             AttachmentError::BadMagic => write!(f, "not an attachment payload (bad magic)"),
-            AttachmentError::FilenameTooLong => write!(f, "attachment filename too long (max {MAX_FILENAME_BYTES} bytes)"),
-            AttachmentError::UnsafeFilename => write!(f, "unsafe attachment filename (path separators, \"..\", control characters)"),
-            AttachmentError::ContentTooLarge => write!(f, "attachment too large (max {MAX_CONTENT_BYTES} bytes)"),
-            AttachmentError::LengthMismatch => write!(f, "attachment length field does not match the payload"),
+            AttachmentError::FilenameTooLong => write!(
+                f,
+                "attachment filename too long (max {MAX_FILENAME_BYTES} bytes)"
+            ),
+            AttachmentError::UnsafeFilename => write!(
+                f,
+                "unsafe attachment filename (path separators, \"..\", control characters)"
+            ),
+            AttachmentError::ContentTooLarge => {
+                write!(f, "attachment too large (max {MAX_CONTENT_BYTES} bytes)")
+            }
+            AttachmentError::LengthMismatch => {
+                write!(f, "attachment length field does not match the payload")
+            }
         }
     }
 }
@@ -69,7 +79,10 @@ pub fn validate_filename(name: &str) -> Result<(), AttachmentError> {
     // Control characters, NUL, and both path separators are refused
     // (ASCII byte checks cover '/' and '\\' exactly; the char loop
     // additionally catches non-ASCII control characters).
-    if name.bytes().any(|b| b == b'/' || b == b'\\' || b == 0 || (b as char).is_control()) {
+    if name
+        .bytes()
+        .any(|b| b == b'/' || b == b'\\' || b == 0 || (b as char).is_control())
+    {
         return Err(AttachmentError::UnsafeFilename);
     }
     if name.chars().any(|c| c.is_control()) {
@@ -136,7 +149,11 @@ mod tests {
     use super::*;
 
     fn encoded(name: &str, content: &[u8]) -> Vec<u8> {
-        Attachment { filename: name.to_string(), content: content.to_vec() }.encode()
+        Attachment {
+            filename: name.to_string(),
+            content: content.to_vec(),
+        }
+        .encode()
     }
 
     #[test]
@@ -168,7 +185,10 @@ mod tests {
     #[test]
     fn rejections() {
         assert_eq!(Attachment::decode(&[]), Err(AttachmentError::TooShort));
-        assert_eq!(Attachment::decode(&[0u8; 15]), Err(AttachmentError::TooShort));
+        assert_eq!(
+            Attachment::decode(&[0u8; 15]),
+            Err(AttachmentError::TooShort)
+        );
         // Bad magic (but structurally long enough).
         let mut bad = encoded("x", b"y");
         bad[0] = b'X';
@@ -178,34 +198,62 @@ mod tests {
         assert_eq!(Attachment::decode(&e[..8]), Err(AttachmentError::TooShort));
         assert_eq!(Attachment::decode(&e[..9]), Err(AttachmentError::TooShort));
         // Missing content-length bytes.
-        assert_eq!(Attachment::decode(&e[..5 + 2 + 6 + 7]), Err(AttachmentError::TooShort));
+        assert_eq!(
+            Attachment::decode(&e[..5 + 2 + 6 + 7]),
+            Err(AttachmentError::TooShort)
+        );
         // Content length does not match (bytes missing).
-        assert_eq!(Attachment::decode(&e[..e.len() - 1]), Err(AttachmentError::LengthMismatch));
+        assert_eq!(
+            Attachment::decode(&e[..e.len() - 1]),
+            Err(AttachmentError::LengthMismatch)
+        );
         // Content length does not match (trailing bytes).
         let mut long = e.clone();
         long.push(0xFF);
-        assert_eq!(Attachment::decode(&long), Err(AttachmentError::LengthMismatch));
+        assert_eq!(
+            Attachment::decode(&long),
+            Err(AttachmentError::LengthMismatch)
+        );
         // Declared content length above the cap — refused without
         // ever materializing 8 MiB.
         let mut huge = encoded("x", b"y");
         let lpos = 5 + 2 + 1; // after magic + flen + "x"
         huge[lpos..lpos + 8].copy_from_slice(&(MAX_CONTENT_BYTES as u64 + 1).to_be_bytes());
-        assert_eq!(Attachment::decode(&huge), Err(AttachmentError::ContentTooLarge));
+        assert_eq!(
+            Attachment::decode(&huge),
+            Err(AttachmentError::ContentTooLarge)
+        );
         // Non-UTF-8 filename fails closed.
         let mut badname = encoded("ok.txt", b"z");
         badname[5..7].copy_from_slice(&1u16.to_be_bytes());
         badname[7] = 0xFF;
-        assert_eq!(Attachment::decode(&badname), Err(AttachmentError::UnsafeFilename));
+        assert_eq!(
+            Attachment::decode(&badname),
+            Err(AttachmentError::UnsafeFilename)
+        );
     }
 
     #[test]
     fn filename_validation() {
-        for ok in ["notes.txt", "photo 2026.png", ".hidden", "تسویر.png", &"a".repeat(255)] {
+        for ok in [
+            "notes.txt",
+            "photo 2026.png",
+            ".hidden",
+            "تسویر.png",
+            &"a".repeat(255),
+        ] {
             validate_filename(ok).unwrap_or_else(|e| panic!("{ok:?} rejected: {e}"));
         }
         for bad in [
-            "", ".", "..", "a/b", "b\\\\c", "..\\\\etc/passwd", "a\u{0}b",
-            "a\u{1}b", &"a".repeat(256),
+            "",
+            ".",
+            "..",
+            "a/b",
+            "b\\\\c",
+            "..\\\\etc/passwd",
+            "a\u{0}b",
+            "a\u{1}b",
+            &"a".repeat(256),
         ] {
             assert!(validate_filename(bad).is_err(), "{bad:?} must be rejected");
         }
@@ -213,7 +261,10 @@ mod tests {
 
     #[test]
     fn marker_format() {
-        assert_eq!(marker("report.pdf", 2048), "[attachment: report.pdf (2048 bytes)]");
+        assert_eq!(
+            marker("report.pdf", 2048),
+            "[attachment: report.pdf (2048 bytes)]"
+        );
         assert_eq!(marker("x", 0), "[attachment: x (0 bytes)]");
     }
 
