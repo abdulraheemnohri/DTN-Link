@@ -1,4 +1,4 @@
-//! reports and contact diagnostics.
+//! dtn-diagnostics — node health //! reports and contact diagnostics.
 //!
 //! Two surfaces:
 //!   * `HealthReport::scan(&Node, now, soon)` — a store-wide health
