@@ -50,7 +50,8 @@ type HmacSha256 = Hmac<Sha256>;
 /// Computes the HMAC-SHA256 tag over the payload bytes (RFC 9173
 /// BIB-HMAC-SHA2 security result, SHA-256 variant, no AAD scope).
 fn hmac_tag(key: &[u8], payload: &[u8]) -> [u8; HMAC_TAG_LEN] {
-    let mut mac = <HmacSha256 as hmac::Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    let mut mac =
+        <HmacSha256 as hmac::Mac>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(payload);
     let out = mac.finalize().into_bytes();
     let mut tag = [0u8; HMAC_TAG_LEN];
