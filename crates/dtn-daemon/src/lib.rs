@@ -395,14 +395,20 @@ pub fn exchange_counted(
         received: 0,
     };
     if let Some(bytes) = preloaded {
-        if secured_receive(node, sec, &bytes).map_err(node_io)?.is_some() {
+        if secured_receive(node, sec, &bytes)
+            .map_err(node_io)?
+            .is_some()
+        {
             counts.received += 1;
         }
     }
     loop {
         match read_frame(stream) {
             Ok(bytes) => {
-                if secured_receive(node, sec, &bytes).map_err(node_io)?.is_some() {
+                if secured_receive(node, sec, &bytes)
+                    .map_err(node_io)?
+                    .is_some()
+                {
                     counts.received += 1;
                 }
             }
@@ -457,7 +463,10 @@ pub fn exchange_v4_counted<S: Read + Write>(
         loop {
             match sess.pump()? {
                 Some(Event::Bundle(bytes)) => {
-                    if secured_receive(node, sec, &bytes).map_err(node_io)?.is_some() {
+                    if secured_receive(node, sec, &bytes)
+                        .map_err(node_io)?
+                        .is_some()
+                    {
                         counts.received += 1;
                     }
                 }
@@ -473,7 +482,10 @@ pub fn exchange_v4_counted<S: Read + Write>(
     loop {
         match sess.pump() {
             Ok(Some(Event::Bundle(bytes))) => {
-                if secured_receive(node, sec, &bytes).map_err(node_io)?.is_some() {
+                if secured_receive(node, sec, &bytes)
+                    .map_err(node_io)?
+                    .is_some()
+                {
                     counts.received += 1;
                 }
             }
