@@ -1,4 +1,30 @@
-# Changelog
+
+## 0.35.0 (2026-12-03)
+
+Phase 36 — SDP4 deep-space propagation, the "Next" item of the
+Phase 35 roadmap.
+
+- New dtn-gateway::sdp4: the SDP4 half of the Vallado 2006 General
+  Perturbations model, ported from the reference python-sgp4
+  propagation.py — dscom (solar + lunar ds-computation and the
+  secular gravity-coefficient chain), dpper (lunar-solar long-period
+  periodics incl. the low-inclination Lyddane fix), dsinit + dspace
+  (earth resonance: the one-day synchronous del1..del3/fasx terms
+  for GEO-class orbits and the half-day d2201..d5433 tesseral chain,
+  stepped in 12-hour integration chunks) and the deep-space
+  short-periodic finish.
+- Predictor routes deep-space element sets (orbital period >= 225
+  minutes, e.g. GEO) through SDP4 instead of the mean-element
+  fallback; the mean-element model remains only for decayed or
+  failed propagations. The geostationary elevation test now anchors
+  its slot via GMST instead of assuming the slot sits on lon 0.
+- Tests: GEO altitude/longitude hold over a sidereal day, one-day
+  resonance detection, finite 30-day sweeps at 1.0 and 4.0 rev/day
+  and at zero inclination, negative-time propagation, the 2-day GEO
+  radius envelope, near-earth rejection and predictor wiring. All
+  numerics were validated against a line-for-line TypeScript
+  prototype before the Rust port.
+- docs, workspace 0.35.0.
 
 ## 0.34.0 (2026-12-02)
 

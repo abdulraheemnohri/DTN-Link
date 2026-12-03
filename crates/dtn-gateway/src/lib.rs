@@ -1,4 +1,3 @@
-//! dtn-gateway — DTN-Link gateway layer (Phase 11).
 //!
 //! A gateway turns an intermittently connected island node into part
 //! of a larger DTN: it decides WHEN to contact a peer (scheduling)
@@ -35,6 +34,7 @@
 
 pub mod internet;
 pub mod satellite;
+pub mod sdp4;
 pub mod sgp4;
 pub mod tle;
 

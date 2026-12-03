@@ -1,4 +1,3 @@
-//! contact windows from a standard NORAD two-line element set (TLE).
 //!
 //! A TLE is the published orbital state of a satellite (mean motion,
 //! inclination, RAAN, eccentricity, epoch phase). This module parses
@@ -22,14 +21,17 @@
 //! }
 //! ```
 //!
-//! Propagation model (Phase 34): near-earth orbits (period < 225
-//! minutes) run through the full SGP4 propagator (see the sgp4
+//! Propagation model (Phases 34 + 36): near-earth orbits (period <
+//! 225 minutes) run through the full SGP4 propagator (see the sgp4
 //! module): Brouwer mean-element recovery, secular J2/J4 rates, the
 //! B* atmospheric drag chain and the complete short-periodic
-//! corrections. Deep-space element sets (GEO-class periods, which
-//! would need SDP4) keep the secular-J2 mean-element model of Phases
-//! 27/32 as a fallback, as do decayed or otherwise failed SGP4
-//! propagations. A pass shorter than the 15-second scan step can
+//! corrections. Deep-space element sets (GEO-class periods) run
+//! through the full SDP4 propagator (see the sdp4 module):
+//! lunar-solar periodics and earth resonance, including the
+//! one-day synchronous terms that hold a geostationary slot. The
+//! secular-J2 mean-element model of Phases 27/32 remains only as the
+//! fallback for decayed or otherwise failed propagations. A pass
+//! shorter than the 15-second scan step can
 //! still be missed; for precision operations, regenerate the plan
 //! from a fresh TLE (see `tle_feed` for automated fetching).
 //! Element sets with eccentricity > 0.25 are rejected rather than
@@ -390,24 +392,42 @@ impl Pass {
 }
 
 /// Deterministic pass predictor: full SGP4 for near-earth orbits,
-/// the mean-element model as the deep-space fallback.
+/// full SDP4 for deep-space (GEO-class) element sets, and the
+/// mean-element model only when neither propagator applies.
 #[derive(Debug, Clone)]
 pub struct Predictor {
     pub tle: Tle,
     pub station: GroundStation,
-    /// Near-earth SGP4 propagator (None for deep-space element sets,
-    /// which keep the mean-element model below).
-    sgp4: Option<crate::sgp4::Sgp4>,
+    /// The selected propagation model (see Propagator).
+    propagator: Propagator,
+}
+
+/// The propagation model chosen for one element set.
+#[derive(Debug, Clone)]
+enum Propagator {
+    /// Near-earth orbit: full SGP4.
+    NearEarth(crate::sgp4::Sgp4),
+    /// Deep-space orbit (period >= 225 min): full SDP4.
+    DeepSpace(crate::sdp4::Sdp4),
+    /// Fallback for decayed or otherwise failed propagations.
+    MeanElement,
 }
 
 impl Predictor {
     /// Build a predictor, validating the station geometry.
     pub fn new(tle: &Tle, station: &GroundStation) -> Result<Predictor, String> {
         station.validate()?;
+        let propagator = match crate::sgp4::Sgp4::new(tle) {
+            Ok(sgp) => Propagator::NearEarth(sgp),
+            Err(_) => match crate::sdp4::Sdp4::new(tle) {
+                Ok(sdp) => Propagator::DeepSpace(sdp),
+                Err(_) => Propagator::MeanElement,
+            },
+        };
         Ok(Predictor {
             tle: tle.clone(),
             station: station.clone(),
-            sgp4: crate::sgp4::Sgp4::new(tle).ok(),
+            propagator,
         })
     }
 
@@ -422,23 +442,27 @@ impl Predictor {
     }
 
     /// Spacecraft position in Earth-fixed kilometers at unix time.
-    /// Near-earth orbits run through the full SGP4 propagator (TEME
-    /// rotated to earth-fixed by GMST); everything else keeps the
-    /// mean-element model.
+    /// Near-earth orbits run through the full SGP4 propagator and
+    /// deep-space orbits through full SDP4 (TEME rotated to
+    /// earth-fixed by GMST); everything else keeps the mean-element
+    /// model.
     fn sat_ecef(&self, unix: f64) -> [f64; 3] {
-        if let Some(sgp) = &self.sgp4 {
-            let minutes = (unix - self.tle.epoch_unix) / 60.0;
-            if let Ok(r) = sgp.position_teme(minutes) {
-                let th = Self::gmst_rad(unix);
-                let (st, ct) = (th.sin(), th.cos());
-                return [r[0] * ct + r[1] * st, -r[0] * st + r[1] * ct, r[2]];
-            }
+        let minutes = (unix - self.tle.epoch_unix) / 60.0;
+        let teme = match &self.propagator {
+            Propagator::NearEarth(sgp) => sgp.position_teme(minutes).ok(),
+            Propagator::DeepSpace(sdp) => sdp.position_teme(minutes).ok(),
+            Propagator::MeanElement => None,
+        };
+        if let Some(r) = teme {
+            let th = Self::gmst_rad(unix);
+            let (st, ct) = (th.sin(), th.cos());
+            return [r[0] * ct + r[1] * st, -r[0] * st + r[1] * ct, r[2]];
         }
         self.mean_element_ecef(unix)
     }
 
-    /// The Phase 27/32 mean-element fallback model (deep-space
-    /// element sets and decayed or failed SGP4 propagations).
+    /// The Phase 27/32 mean-element fallback model (decayed or
+    /// otherwise failed propagations).
     fn mean_element_ecef(&self, unix: f64) -> [f64; 3] {
         let dt = unix - self.tle.epoch_unix;
         let n = self.tle.mean_motion_rad_s();
@@ -679,10 +703,14 @@ mod tests {
     #[test]
     fn geostationary_satellite_has_constant_elevation() {
         let tle = synthetic("GEO", 40000, 0.0, 1.002_737_91);
-        // Sub-satellite point: RAAN + argp + M0 = 0 deg longitude.
+        // Sub-satellite longitude at the epoch is RAAN + argp + M0
+        // minus the Greenwich sidereal angle; anchor the station to
+        // the slot instead of assuming it sits on lon 0.
+        let lon_deg =
+            (-Predictor::gmst_rad(tle.epoch_unix)).rem_euclid(2.0 * PI) * 180.0 / PI;
         let gs = GroundStation {
             lat_deg: 0.0,
-            lon_deg: 0.0,
+            lon_deg,
             alt_km: 0.0,
             min_elevation_deg: 5.0,
         };
@@ -972,7 +1000,7 @@ mod tests {
         let tle = synthetic("LEO", 40125, 51.6, 15.0);
         let p = Predictor::new(&tle, &GroundStation::new(0.0, 0.0)).unwrap();
         assert!(
-            p.sgp4.is_some(),
+            matches!(p.propagator, Propagator::NearEarth(_)),
             "a 15 rev/day orbit is near-earth SGP4 territory"
         );
         let sgp = crate::sgp4::Sgp4::new(&tle).unwrap();
@@ -992,13 +1020,34 @@ mod tests {
     }
 
     #[test]
-    fn deep_space_elements_keep_the_mean_element_model() {
+    fn deep_space_elements_run_through_sdp4() {
         let geo = synthetic("GEO", 40001, 0.0, 1.002_737_91);
         assert!(crate::sgp4::Sgp4::new(&geo).is_err());
+        assert!(crate::sdp4::Sdp4::new(&geo).is_ok());
         let p = Predictor::new(&geo, &GroundStation::new(0.0, 0.0)).unwrap();
         assert!(
-            p.sgp4.is_none(),
-            "GEO must fall back to the mean-element model"
+            matches!(p.propagator, Propagator::DeepSpace(_)),
+            "GEO must run through the SDP4 propagator"
         );
+    }
+
+    #[test]
+    fn geostationary_position_comes_from_sdp4() {
+        let geo = synthetic("GEO", 40002, 0.05, 1.002_700_08);
+        let p = Predictor::new(&geo, &GroundStation::new(0.0, 0.0)).unwrap();
+        let sdp = crate::sdp4::Sdp4::new(&geo).unwrap();
+        for &hours in &[6.0, 24.0] {
+            let t = geo.epoch_unix + hours * 3_600.0;
+            let a = p.sat_ecef(t);
+            let r = sdp.position_teme((t - geo.epoch_unix) / 60.0).unwrap();
+            let th = Predictor::gmst_rad(t);
+            let (st, ct) = (th.sin(), th.cos());
+            let b = [r[0] * ct + r[1] * st, -r[0] * st + r[1] * ct, r[2]];
+            let d = ((a[0] - b[0]).powi(2)
+                + (a[1] - b[1]).powi(2)
+                + (a[2] - b[2]).powi(2))
+                .sqrt();
+            assert!(d < 1e-6, "hour {hours}: |dr| = {d} km");
+        }
     }
 }

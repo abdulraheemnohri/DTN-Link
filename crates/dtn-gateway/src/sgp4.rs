@@ -1,4 +1,3 @@
-//! SGP4 near-earth propagation (Phase 34) — the full Simplified
 //! General Perturbations model for close-earth orbits, ported from
 //! the canonical Vallado/Crawford/Hujsak/Kelso 2006 formulation (the
 //! Spacetrack Report #3 revision, WGS-72 constants) as distributed in
@@ -27,10 +26,10 @@
 //! Honest scope: near-earth only. An element set whose period reaches
 //! 225 minutes (mean motion at or below 6.4 rev/day, e.g. GEO) needs
 //! the SDP4 deep-space terms (lunar-solar periodics, earth
-//! resonance); those are not modeled here, and Sgp4::new rejects such
-//! element sets rather than mispredicting them. The pass predictor
-//! keeps its mean-element model as the fallback for exactly those
-//! orbits.
+//! resonance); those live in the sdp4 module, and Sgp4::new rejects
+//! such element sets rather than mispredicting them. The pass
+//! predictor routes them to SDP4 and keeps its mean-element model
+//! only as the fallback for decayed or failed propagations.
 
 use crate::tle::Tle;
 use std::f64::consts::PI;
@@ -130,8 +129,8 @@ impl Sgp4 {
         let period_min = TWO_PI / no_unkozai;
         if period_min >= DEEP_SPACE_PERIOD_MIN {
             return Err(format!(
-                "period {period_min:.0} min >= 225 min: deep-space orbits need SDP4, \
-                 which is not modeled"
+                "period {period_min:.0} min >= 225 min: deep-space orbits are \
+                 handled by the sdp4 module"
             ));
         }
         let ao = (XKE / no_unkozai).powf(X2O3);
