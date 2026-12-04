@@ -1,4 +1,26 @@
 
+## 0.36.0 (2026-12-04)
+
+Phase 37 — SDP4 cross-validation against the published Vallado
+reference vectors.
+
+- dtn-gateway::sdp4 is now cross-validated against the published
+  SGP4/SDP4 verification corpus (Vallado tcppver.out, as distributed
+  with python-sgp4 and satellite-js): two deep-space element sets,
+  thirteen 120-minute-spaced TEME vectors each over a full day —
+  ITALSAT 2 (24208, synchronous one-day resonance) and XM-3 (28626,
+  near-equatorial deep-space). The port reproduces all 26 reference
+  vectors within 0.7 km position and 5e-5 km/s velocity (the residual
+  is the corpus's 8-decimal rounding amplified by the resonant
+  integration), asserted per component in
+  sdp4_matches_published_reference_vectors.
+- The implementation was additionally verified term-by-term against
+  the reference python-sgp4 propagation.py (dscom solar/lunar z and
+  sz coefficient chains, the dpper Lyddane branch, dsinit irez 1/2
+  resonance setup, the dspace 12-hour-step integrator and the
+  deep-space short-periodic finish); no defects were found — the
+  port was already faithful.
+- Workspace 0.36.0.
 ## 0.35.0 (2026-12-03)
 
 Phase 36 — SDP4 deep-space propagation, the "Next" item of the
