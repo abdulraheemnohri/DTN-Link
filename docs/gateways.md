@@ -222,7 +222,49 @@ CLI change.
   and error-checked propagation, and the simplified low-perigee
   drag path.
 
-## Honest scope
+## Pass planning (`dtn_gateway::pass_plan`, Phase 38)
+
+The validated SGP4/SDP4 predictor produces exact contact windows
+for one satellite over one station. `pass_plan` turns prediction
+into **link scheduling across the gateway transports**: a fleet of
+element sets contributes its windows to one merged, ordered
+schedule, and a scheduler drives the ordinary gateway contacts
+while a window is open:
+
+```rust
+use dtn_gateway::pass_plan::{PassSchedule, PassScheduler, SatPass};
+
+let entry = SatPass::new(&tle_text, "gs.example.net:4556", 52.52, 13.40, 10.0)?;
+let schedule = PassSchedule::build(&[entry], from_unix, 24.0)?;
+println!("{}", schedule.render_text());            // the pass table
+std::fs::write("passes.txt", schedule.contact_plan().to_text())?; // a ContactPlan file
+
+let scheduler = PassScheduler::new(schedule, node.clone(), None);
+scheduler.run(dtn_gateway::now_unix, |s| std::thread::sleep(
+    std::time::Duration::from_secs(s.min(60))));   // dials each pass
+```
+
+* `PassSchedule::build` runs the full predictor per entry, merges
+  every window into one start-ordered schedule (windows from
+  different satellites may overlap — different stations dial
+  independently) and fails closed on empty fleets, non-positive
+  horizons, unparsable element sets or invalid stations.
+* `schedule.action(now)` answers Contact / Wait / Idle,
+  `open_addrs(now)` de-duplicates the stations due right now, and
+  `contact_plan()` emits the same text format the satellite gateway
+  already consumes — so a generated schedule is also a plan file.
+* `PassScheduler::step(now)` contacts every open station through the
+  ordinary `dtn_gateway::contact` (per-station failure isolation,
+  node-engine dedup prevents double delivery on retries);
+  `PassScheduler::run(clock, sleep)` walks the whole schedule with an
+  injectable clock, so tests stay deterministic and deployments pick
+  any pacing.
+
+* Pass planning (Phase 38): schedule/predictor agreement, plan-file
+  round-trips, action states, multi-satellite merging, and live
+  scheduled contacts over real loopback TCP (per-pass delivery and
+  failure isolation), plus a deterministic run-driver walk.
+
 
 A gateway relays using the node's routing strategy (a gateway is just
 a node that happens to dial on a schedule); dedicated gateway-only
@@ -232,3 +274,4 @@ Phase 34 already brought full near-earth SGP4 with B* drag and
 short-periodic terms, on top of Phase 32's exact Kepler propagation
 with secular J2 regression and automated CelesTrak/GP TLE fetching
 via `dtn_gateway::tle_feed`).
+

@@ -8,7 +8,7 @@ without requiring a SIM card, cellular subscription or Wi-Fi router for every
 communication. It uses Bundle Protocol v7 (RFC 9171), store-carry-forward
 routing, modular physical transport adapters and optional internet gateways.
 
-## Status: Phases 1-35 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation, SDP4 deep-space TLE propagation, mobile background sync + push notifications on the android + ios shells)
+## Status: Phases 1-38 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation, SDP4 deep-space TLE propagation, mobile background sync + push notifications on the android + ios shells, pass planning + link scheduling)
 
 | Component | Status |
 |---|---|
@@ -32,6 +32,7 @@ routing, modular physical transport adapters and optional internet gateways.
 | Serial-port hardware glue (cargo feature "serial") | implemented, feature-gated |
 | Internet & satellite gateways (contact plans, pass windows) | implemented + tested (crates/dtn-gateway) |
 | TLE-driven satellite pass prediction (full SGP4 for near-earth orbits: B* drag + short-periodic terms; full SDP4 for deep-space orbits: lunar-solar periodics + earth resonance incl. one-day synchronous terms; mean-element fallback; `dtn-link tle passes` / `tle plan`) | implemented + tested (crates/dtn-gateway::tle, ::sgp4, ::sdp4) |
+| Pass planning + link scheduling (merged multi-satellite SGP4/SDP4 schedules, ContactPlan emission, `PassScheduler` contacts during open passes; `dtn-link tle schedule`) | implemented + tested (crates/dtn-gateway::pass_plan) |
 | Automated TLE feed fetching (HTTPS feed, default CelesTrak GP API, on-disk cache + staleness; cargo feature "fetch") | implemented + tested (crates/dtn-gateway::tle_feed) |
 | Interop + performance benchmark suite | implemented + tested (crates/dtn-bench) |
 | Diagnostics: health reports + kind-tagged contact history with per-contact bundle counters (`dtn-link doctor`) | implemented + tested (crates/dtn-diagnostics) |
@@ -122,6 +123,7 @@ For the iOS shell (Phase 22) — Swift bridge + SwiftUI app:
     # Download a TLE for your satellite of choice (Space-Track / Celestrak)
     dtn-link tle passes iss.tle 52.52 13.40            # next 24 h over Berlin
     dtn-link tle plan iss.tle 52.52 13.40 gs.example.net:4556 10 48 > pass-plan.txt
+    dtn-link tle schedule iss.tle 52.52 13.40 gs.example.net:4556 10 48  # pass table + ready plan
     # pass-plan.txt is a ContactPlan for SatelliteGateway::new(ContactPlan::parse(...))
 
 ## Quick start: two nodes over TLS (feature "tls")
@@ -161,3 +163,4 @@ See [docs/architecture.md](docs/architecture.md),
 ## License
 
 MIT
+
