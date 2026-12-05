@@ -18,6 +18,10 @@
 //!   satellite windows from a real NORAD two-line element set, so a
 //!   ground-station schedule is generated from orbital mechanics
 //!   instead of a hand-maintained file.
+//! * **Pass planning** ([`pass_plan`], Phase 38) — link scheduling across
+//!   the gateway transports: the validated SGP4/SDP4 predictor produces
+//!   the contact windows, a merged multi-satellite schedule orders them,
+//!   and a scheduler drives the real gateway contacts during open passes.
 //! * **SGP4 propagation** ([`sgp4`], Phase 34) — the full near-earth
 //!   SGP4 model (Brouwer recovery, J2/J4 secular rates, B* drag,
 //!   short-periodic corrections) behind the predictor's positions;
@@ -33,6 +37,7 @@
 //! as `Kind::Gateway`, so `dtn-link doctor` shows gateway traffic.
 
 pub mod internet;
+pub mod pass_plan;
 pub mod satellite;
 pub mod sdp4;
 pub mod sgp4;
@@ -42,7 +47,8 @@ pub mod tle;
 pub mod tle_feed;
 
 use dtn_bpv7::Eid;
-use dtn_core::Node;
+use dtn_core:
+:Node;
 use dtn_daemon::SecurityCtx;
 use dtn_diagnostics::{ContactLog, Kind};
 use std::fmt;
@@ -110,7 +116,8 @@ impl PlannedContact {
 /// relay.example.net:4556
 /// 10.0.0.7:4556
 /// # satellite pass (unix seconds, start end)
-/// satellite-gs.example.net:4556 1762600000 1762600540
+/// satellite-gs.example.net:4556 1762600
+000 1762600540
 /// ```
 ///
 /// Lines that are blank or start with `#` are ignored.
@@ -163,7 +170,8 @@ impl ContactPlan {
             };
             contacts.push(PlannedContact { addr, window });
         }
-        Ok(ContactPlan { contacts })
+        Ok(
+ContactPlan { contacts })
     }
 
     /// Serialize back to the parseable text format.
@@ -225,7 +233,8 @@ pub fn contact(
     contact_counted(node, sec, addr, None, Kind::Gateway)
 }
 
-/// [`contact`] with per-contact bundle counters and optional contact
+/// [`contact`] with per-contact bundle counters and 
+optional contact
 /// logging. When `log` is Some, the outcome (success or failure, with
 /// counters) is recorded into the ContactLog tagged `kind` —
 /// best-effort: a logging error never fails the contact.
@@ -277,7 +286,8 @@ fn record_gateway_failure(log: Option<&Arc<Mutex<ContactLog>>>, addr: &str, kind
         peer: addr.to_string(),
         started_at: now_unix(),
         direction: dtn_diagnostics::Direction::Outgoing,
-        sent: 0,
+   
+     sent: 0,
         received: 0,
         ok: false,
         kind,
@@ -338,7 +348,8 @@ mod tests {
         );
         assert!(ContactPlan::parse("host:1 100").is_err(), "half a window");
         assert!(
-            ContactPlan::parse("host:1 abc 200").is_err(),
+            ContactPlan::parse("host:1 abc 200").is_
+err(),
             "non-numeric start"
         );
         assert!(ContactPlan::parse("").unwrap().contacts.is_empty());
@@ -392,7 +403,8 @@ mod tests {
         // Gateway-kind filtering sees it; peer-kind filtering does not.
         assert_eq!(
             log.lock().unwrap().summary_of(Kind::Gateway).unwrap().len(),
-            1
+  
+          1
         );
         assert!(log
             .lock()
@@ -431,3 +443,4 @@ mod tests {
         assert_eq!(recs[0].kind, Kind::Gateway);
     }
 }
+
