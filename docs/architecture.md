@@ -633,6 +633,26 @@ the size of the periodic corrections), the perigee/apogee radii of
 an eccentric orbit through SGP4, deep-space rejection, and the
 simplified low-perigee (isimp) drag path.
 
+### Pass planning (Phase 38)
+
+The validated SGP4/SDP4 predictor now schedules the links, not just
+the windows. dtn-gateway::pass_plan builds a merged multi-satellite
+schedule (PassSchedule::build runs the full predictor per fleet
+entry and orders every window by pass start), answers the
+scheduling decision at any instant (action(now) = Contact / Wait /
+Idle), emits the schedule as an ordinary ContactPlan text file
+(contact_plan()) and drives real gateway contacts during open
+passes (PassScheduler::step / run with an injectable clock). The
+contacts are the same dtn_gateway::contact TCPCL-lite exchange with
+the optional security stack; failures inside a pass are isolated
+and the node engine dedups retried windows. CLI:
+`dtn-link tle schedule <tle-file> <lat> <lon> <peer-addr:port>
+[min-elevation-deg] [hours]` prints the pass table plus the ready
+plan. Honest scope: a schedule is a snapshot — regenerate it from a
+fresh TLE for horizons beyond a few days (tle_feed automates the
+fetch); overlapping windows of different stations dial
+independently.
+
 ## Roadmap
 
 - Phases 5-6, 8 security (done): BIB integrity, BCB confidentiality, keyring trust store, secured contacts with TOFU key learning.
@@ -664,4 +684,6 @@ simplified low-perigee (isimp) drag path.
 - Done: Phase 35 mobile background sync + push notifications — SyncPolicy shared 1:1 by both shells (30 s foreground / 5 min background cadence, exponential failure backoff capped at 30 min; at most one summary notification per sync: inbound-only, background-only, watermark-deduped, whitespace-collapsed preview, watermark advancing even on silent polls). Android: BackgroundSync (a real DtnFfi.open + poll of the node database per sync, state in SharedPreferences), SyncScheduler over AlarmManager.setAndAllowWhileIdle chaining, SyncReceiver + BootReceiver, Notifier with a channel and BigTextStyle summary, MainActivity foreground/background wiring. iOS: BackgroundSyncController (BGAppRefreshTask registration + submission, UNUserNotificationCenter summary notifications) over the same policy; SyncPolicy unit tests on both platforms (JVM + XCTest); docs, workspace 0.34.0.
 - Done: Phase 36 SDP4 deep-space propagation — dtn-gateway::sdp4 ports the SDP4 half of the Vallado 2006 General Perturbations model from the reference python-sgp4: dscom (solar + lunar ds-computation and the secular gravity-coefficient chain), dpper (lunar-solar long-period periodics incl. the low-inclination Lyddane fix), dsinit + dspace (earth resonance: one-day synchronous del1..del3/fasx terms for GEO-class orbits and the half-day d2201..d5433 tesseral chain, stepped in 12-hour chunks) and the deep-space short-periodic finish. Predictor routes period >= 225 min element sets through SDP4; the geostationary elevation test now anchors its slot via GMST instead of assuming lon 0. Numerics validated line-for-line against a TypeScript prototype; tests cover GEO altitude/longitude hold over a day, resonance detection, 30-day finite sweeps (1.0/4.0 rev/day + zero-inclination), negative time, the 2-day radius envelope and near-earth rejection. Workspace 0.35.0.
 - Done: Phase 37 SDP4 cross-validation — dtn-gateway::sdp4 verified against the published Vallado tcppver.out corpus (as distributed with python-sgp4/satellite-js): ITALSAT 2 (24208, one-day synchronous resonance) and XM-3 (28626, near-equatorial), 13 TEME vectors each over one day at 120-minute steps; all 26 vectors reproduced within 0.7 km / 5e-5 km/s (corpus rounding), asserted per component in the sdp4 test suite; implementation cross-checked term-by-term against python-sgp4 propagation.py with no defects found. Workspace 0.36.0.
-- Next: pass planning — use the validated SGP4/SDP4 predictor for contact-window prediction and link scheduling across the gateway transports.
+- Done: Phase 38 pass planning — dtn-gateway::pass_plan (SatPass entry, merged start-ordered PassSchedule from the validated SGP4/SDP4 predictor, action/open_addrs/next_event scheduling decisions, ContactPlan emission, PassScheduler::step/run driving real gateway contacts during open passes with per-station failure isolation and an injectable clock), `dtn-link tle schedule` CLI, docs/gateways.md section, live loopback tests; workspace 0.37.0.
+- Next: reactive fragmentation on partially-acked TCPCLv4 transfers with per-segment XFER_ACKs (RFC 9174 section 5.2.2), per the Phase 28 honest-scope note.
+
