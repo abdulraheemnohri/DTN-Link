@@ -520,6 +520,7 @@ fn main() {
             // usage:
             //   dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]
             //   dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]
+            //   dtn-link tle schedule <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]
             let sub = args.get(1).map(String::as_str);
             match sub {
                 #[cfg(feature = "fetch")]
@@ -622,13 +623,15 @@ fn main() {
                     );
                     std::process::exit(2);
                 }
-                Some("passes") | Some("plan") => {
+                Some("passes") | Some("plan") | Some("schedule") => {
                     let plan_mode = sub == Some("plan");
+                    let schedule_mode = sub == Some("schedule");
                     // offsets: file lat lon [addr] [min-elev] [hours]
-                    let (elev_i, hours_i) = if plan_mode { (6, 7) } else { (5, 6) };
-                    if (plan_mode && args.len() < 6) || (!plan_mode && args.len() < 5) {
+                    let (elev_i, hours_i) = if plan_mode || schedule_mode { (6, 7) } else { (5, 6) };
+                    if ((plan_mode || schedule_mode) && args.len() < 6) || (!plan_mode && !schedule_mode && args.len() < 5) {
                         eprintln!(
-                            "usage:\n  dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]\n  dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]\n  dtn-link tle fetch <norad-id> [--url <template>] [--out <file>] [--max-age <seconds>]"
+                            "usage:\n  dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]\n  dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]
+  dtn-link tle schedule <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]\n  dtn-link tle fetch <norad-id> [--url <template>] [--out <file>] [--max-age <seconds>]"
                         );
                         std::process::exit(2);
                     }
@@ -683,6 +686,28 @@ fn main() {
                         }
                         print!("{}", plan.to_text());
                         println!("\n(Save this to a file and hand it to SatelliteGateway::new(ContactPlan::parse(...)) — the windows are start-inclusive, end-exclusive unix seconds.)");
+                    } else if schedule_mode {
+                        let addr = &args[5];
+                        let entry = dtn_gateway::pass_plan::SatPass {
+                            tle: tle.clone(),
+                            station: gs.clone(),
+                            addr: addr.clone(),
+                        };
+                        match dtn_gateway::pass_plan::PassSchedule::build(&[entry], from, hours) {
+                            Ok(schedule) => {
+                                print!("{}", schedule.render_text());
+                                if schedule.passes.is_empty() {
+                                    println!("No passes of at least {min_elev} deg in the next {hours} h.");
+                                }
+                                let plan = schedule.contact_plan();
+                                print!("{}", plan.to_text());
+                                println!("\n(Windows are unix seconds: inclusive start, exclusive end. Feed the plan to SatelliteGateway::new(ContactPlan::parse(...)) or run PassScheduler::new(schedule, node, None).)");
+                            }
+                            Err(e) => {
+                                eprintln!("pass schedule error: {e}");
+                                std::process::exit(1);
+                            }
+                        }
                     } else {
                         let passes = p.passes_between(from, hours);
                         if passes.is_empty() {
@@ -713,7 +738,8 @@ fn main() {
                 }
                 _ => {
                     eprintln!(
-                        "usage:\n  dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]\n  dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]\n  dtn-link tle fetch <norad-id> [--url <template>] [--out <file>] [--max-age <seconds>]"
+                        "usage:\n  dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]\n  dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]
+  dtn-link tle schedule <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]\n  dtn-link tle fetch <norad-id> [--url <template>] [--out <file>] [--max-age <seconds>]"
                     );
                     std::process::exit(2);
                 }
@@ -1151,6 +1177,7 @@ usage:
   dtn-link keyring wot add-root|list|introduce|record|untrust
   dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]
   dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]
+  dtn-link tle schedule <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]
   dtn-link decode         (bundle bytes on stdin, prints structure)
   dtn-link federation show <plan-file> [regions-file]
   dtn-link federation route <plan-file> <regions-file> <eid>
@@ -1201,3 +1228,4 @@ fn parse_cli_eid(s: &str) -> Eid {
         Eid::dtn(s.trim().trim_start_matches("dtn://").trim_end_matches('/'))
     }
 }
+
