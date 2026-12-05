@@ -1,4 +1,52 @@
 
+## 0.37.0 (2026-12-05)
+
+Phase 38 — pass planning: link scheduling across the gateway
+transports (the "Next" item of the Phase 37 roadmap).
+
+- New dtn-gateway::pass_plan on top of the validated SGP4/SDP4
+  predictor:
+  - SatPass — one fleet entry (element set + ground station + peer
+    address), with TLE parsing and station validation up front.
+  - PassSchedule::build — runs the full predictor for every entry over
+    the requested horizon and merges every window into one
+    start-ordered schedule tagged with the NORAD id and station
+    address; windows from different satellites may overlap (different
+    stations dial independently). Fails closed on an empty fleet, a
+    non-positive horizon, an unparsable element set or an invalid
+    station.
+  - Scheduling decisions: action(now) = Contact(open, de-duplicated
+    addresses) / Wait(seconds to the next pass) / Idle;
+    open_addrs/next_event expose the same state for custom drivers.
+  - contact_plan() — the schedule as an ordinary ContactPlan
+    (parse/to_text round-trip verified identical to the predictor's
+    own plan bridge), so a generated schedule is also a plan file for
+    SatelliteGateway.
+  - render_text() — a NORAD-tagged pass table for the CLI.
+- PassScheduler drives real contacts: step(now) contacts every station
+  whose window is open through the ordinary dtn_gateway::contact
+  (per-station failure isolation; node-engine dedup makes retried
+  windows harmless); run(clock, sleep) walks the whole schedule with an
+  injectable clock and never busy-loops inside a live pass.
+- cli: `dtn-link tle schedule <tle-file> <lat> <lon> <peer-addr:port>
+  [min-elevation-deg] [hours]` — prints the pass table plus the ready
+  ContactPlan; usage text updated.
+- 9 new tests: schedule/predictor window agreement, ordering and
+  non-overlap within one satellite, fail-closed build inputs, plan-file
+  round-trip, action states (before/inside/after the windows),
+  multi-satellite merging with per-entry tagging, a live scheduled
+  contact over real loopback TCP (queued bundle delivered inside the
+  predicted window), failure isolation for a dead station, and the
+  deterministic run-driver walk contacting every scheduled pass (plus
+  exhaustion without a listener).
+- docs: gateways.md pass-planning section; architecture.md Phase 38
+  section + roadmap advanced; README status + component row + satellite
+  quick start; workspace 0.37.0.
+- Honest scope: a schedule is a snapshot built from the element sets
+  given to it — regenerate from a fresh TLE for horizons beyond a few
+  days (tle_feed automates the fetch); the scheduler contacts the
+  peers the schedule names and creates no transports of its own.
+
 ## 0.36.0 (2026-12-04)
 
 Phase 37 — SDP4 cross-validation against the published Vallado
@@ -1358,3 +1406,4 @@ Phases 2-4 — multi-hop forwarding, hybrid routing, TCP transport.
 
 Phase 1 — Rust core foundation (BPv7 CBOR, identity, SQLite store, node
 engine, CLI, CI).
+
