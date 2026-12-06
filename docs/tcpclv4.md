@@ -141,10 +141,6 @@ unpinned client certificate fails the TLS handshake on both sides.
   and an automated CA / certificate issuance flow (operators pin
   certificate fingerprints out of band, as with the keyring).
 - Transfer/session extension items (sections 4.8 and 5.2.5).
-- Per-segment XFER_ACKs and reactive fragmentation on partially
-  acknowledged transfers (the receiver acknowledges only the
-  transfer-completing segment).
-
 ## Using the session driver
 
     use dtn_tcpcl::v4::{Event, Session};
@@ -172,3 +168,34 @@ instead of the raw TCP stream:
     let tls = TlsClientSetup::pinned(&peer_cert_pem, "gateway.example.net")?
         .upgrade(tcp_stream)?;
     let mut sess = Session::new(tls, "dtn://node-1", 30);
+## Per-segment acknowledgments and reactive fragmentation (Phase 39)
+
+The receiver now acknowledges every accepted segment, not only the
+transfer-completing one, whenever the sender negotiated the
+segment-ack contact flag (RFC 9174 section 5.2.2): each XFER_ACK
+carries the cumulative received count and the flags of the segment it
+acknowledges. A sender that only waits for the final ack is
+unaffected, so the daemon's `exchange_v4()` loop is unchanged.
+
+Senders that want interruption-safe transfers use
+`Session::send_bundle_progressive`, which waits for each segment's
+XFER_ACK before sending the next:
+
+    let prog = sess.send_bundle_progressive(&bytes, 1400)?; // ~MTU segments
+    assert!(prog.complete());
+
+If the link fails midway, the call fails with
+`SessionError::PartialTransfer { transfer_id, acked, total }` instead
+of a plain I/O error, and `TransferProgress::unacked_tail(&data)`
+yields the bytes the peer never acknowledged. Those bytes are
+retransmitted as a fresh transfer over a new session with
+`Session::send_bundle_resumed(&tail, 1400)` (reactive fragmentation,
+RFC 9174 section 5.2.2): only the lost remainder crosses the
+re-established link, and the receiver reassembles it like any other
+bundle. A peer refusal surfaces as `SessionError::Refused`.
+
+Honest scope: the daemon keeps the plain per-contact `send_bundle`
+loop (resuming a partial transfer is the caller's decision, because
+re-queueing the tail into the storage engine is a routing-policy
+choice); per-segment acks are emitted only when the sender negotiated
+the segment-ack contact flag, so older peers are unaffected.

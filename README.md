@@ -8,7 +8,7 @@ without requiring a SIM card, cellular subscription or Wi-Fi router for every
 communication. It uses Bundle Protocol v7 (RFC 9171), store-carry-forward
 routing, modular physical transport adapters and optional internet gateways.
 
-## Status: Phases 1-38 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation, SDP4 deep-space TLE propagation, mobile background sync + push notifications on the android + ios shells, pass planning + link scheduling)
+## Status: Phases 1-38 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation, SDP4 deep-space TLE propagation, mobile background sync + push notifications on the android + ios shells, pass planning + link scheduling, per-segment TCPCLv4 XFER_ACKs + reactive fragmentation)
 
 | Component | Status |
 |---|---|
@@ -24,6 +24,7 @@ routing, modular physical transport adapters and optional internet gateways.
 | Secured contacts: hello key exchange, signed outbound, verified inbound (daemon) | implemented + tested (crates/dtn-daemon) |
 | Persistent node identity across restarts | implemented + tested (crates/dtn-core) |
 | Full RFC 9174 TCPCLv4 session protocol (handshake, keepalive, acked XFER incl. chunked multi-segment transfers) | implemented + tested (crates/dtn-tcpcl::v4) |
+| TCPCLv4 per-segment XFER_ACKs + reactive fragmentation on partially-acked transfers (RFC 9174 §5.2.2) | implemented + tested (crates/dtn-tcpcl::v4) |
 | TCPCLv4 TLS session security (RFC 9174 §4.4, TOFU certificate pinning, cargo feature "tls") | implemented + tested (crates/dtn-tcpcl::v4_tls) |
 | TLS wiring: daemon accept side + pinned dial-side contacts (`dtn-link daemon --tls-cert/--tls-key/--tls-pin/--tls-name`, cargo feature "tls") | implemented + tested (crates/dtn-daemon) |
 | Mutual TLS: pinned client certificates (mandatory client auth accept side + presenting dial side, `--tls-client-pin/--tls-client-cert/--tls-client-key`, cargo feature "tls") | implemented + tested (crates/dtn-tcpcl::v4_tls, dtn-daemon) |
@@ -156,7 +157,7 @@ See [docs/architecture.md](docs/architecture.md),
 - RFC 9171 — Bundle Protocol v7
 - RFC 9172 — Bundle Protocol Security (BIB integrity block implemented; Ed25519 context)
 - RFC 9173 — Default Security Contexts (BIB-HMAC-SHA2 context id 1 and BCB-AES-GCM context id 2 implemented in crates/dtn-bpsec::rfc9173)
-- RFC 9174 — TCP Convergence Layer v4 (TCPCLv4 session protocol implemented: SESS handshake, KEEPALIVE, acked XFER incl. multi-segment transfers; TLS §4.4 implemented in crates/dtn-tcpcl::v4_tls with TOFU certificate pinning; daemon accept side + pinned dial-side contacts wired in crates/dtn-daemon, cargo feature "tls"; mutual TLS client certificates implemented in Phase 31)
+- RFC 9174 — TCP Convergence Layer v4 (TCPCLv4 session protocol implemented: SESS handshake, KEEPALIVE, acked XFER incl. multi-segment transfers; TLS §4.4 implemented in crates/dtn-tcpcl::v4_tls with TOFU certificate pinning; daemon accept side + pinned dial-side contacts wired in crates/dtn-daemon, cargo feature "tls"; mutual TLS client certificates implemented in Phase 31; per-segment XFER_ACKs and reactive fragmentation on partially-acked transfers implemented in Phase 39)
 - KISS — LoRa TNC / serial radio modem framing (implemented in crates/dtn-transport)
 - NORAD TLE — two-line element sets for satellite pass prediction (implemented in crates/dtn-gateway::tle); automated CelesTrak GP feed fetching in crates/dtn-gateway::tle_feed (cargo feature "fetch")
 

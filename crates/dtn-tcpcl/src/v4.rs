@@ -96,6 +96,14 @@ pub enum SessionError {
     UnknownMessageType(u8),
     /// A protocol violation was detected.
     Protocol(&'static str),
+    /// A progressive transfer ended before every byte was acknowledged
+    /// (reactive fragmentation, RFC 9174 section 5.2.2): the peer had
+    /// acknowledged `acked` of `total` bytes when the link failed.
+    PartialTransfer {
+        transfer_id: u64,
+        acked: u64,
+        total: u64,
+    },
 }
 
 impl std::fmt::Display for SessionError {
@@ -108,6 +116,14 @@ impl std::fmt::Display for SessionError {
             SessionError::Refused(r) => write!(f, "session refused (reason {r})"),
             SessionError::UnknownMessageType(t) => write!(f, "unknown message type: {t:#04x}"),
             SessionError::Protocol(msg) => write!(f, "protocol violation: {msg}"),
+            SessionError::PartialTransfer {
+                transfer_id,
+                acked,
+                total,
+            } => write!(
+                f,
+                "transfer {transfer_id} partially acknowledged: {acked}/{total} bytes"
+            ),
         }
     }
 }
@@ -469,6 +485,162 @@ impl<S: Read + Write> Session<S> {
         Ok(transfer_id)
     }
 
+    /// Result of a progressive (per-segment-acked) transfer: how much
+    /// of the announced length the peer had acknowledged when the
+    /// transfer completed.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TransferProgress {
+        pub transfer_id: u64,
+        pub total: u64,
+        pub acked: u64,
+    }
+
+    impl TransferProgress {
+        /// True when every announced byte was acknowledged.
+        pub fn complete(&self) -> bool {
+            self.acked >= self.total
+        }
+
+        /// The not-yet-acknowledged tail of `data`, ready to be
+        /// re-queued as a fresh transfer (reactive fragmentation, RFC
+        /// 9174 section 5.2.2).
+        pub fn unacked_tail<'a>(&self, data: &'a [u8]) -> &'a [u8] {
+            let off = (self.acked as usize).min(data.len());
+            &data[off..]
+        }
+    }
+
+    /// Send one bundle split into segments of at most `segment_size`
+    /// bytes, waiting for the peer's XFER_ACK after each segment (RFC
+    /// 9174 section 5.2.2): at any interruption point the sender knows
+    /// exactly how many bytes reached the receiver, which is what makes
+    /// reactive fragmentation possible.
+    ///
+    /// Requires the peer to acknowledge segments (the segment-ack
+    /// contact flag): for a peer that only acks the transfer-completing
+    /// segment this simply degrades to one ack per transfer. The plain
+    /// single-call sender remains `send_bundle_chunked`.
+    ///
+    /// Returns the transfer progress. A peer refusal raises
+    /// `SessionError::Refused`; a mid-transfer link failure raises
+    /// `SessionError::PartialTransfer` carrying the acknowledged
+    /// prefix, so the caller can retransmit the unacked tail over a
+    /// fresh session with `send_bundle_resumed`.
+    pub fn send_bundle_progressive(
+        &mut self,
+        data: &[u8],
+        segment_size: usize,
+    ) -> Result<TransferProgress, SessionError> {
+        if segment_size == 0 {
+            return Err(SessionError::Protocol("segment size must be non-zero"));
+        }
+        let total = data.len() as u64;
+        let transfer_id = self.next_transfer_id;
+        self.next_transfer_id += 1;
+        self.write_msg(&Message::XferInit {
+            transfer_id,
+            length: total,
+        })?;
+        let mut acked: u64 = 0;
+        let mut offset = 0usize;
+        loop {
+            let last = data.is_empty() || offset.saturating_add(segment_size) >= data.len();
+            let mut flags = 0u8;
+            if offset == 0 {
+                flags |= FLAG_SEG_START;
+            }
+            if last {
+                flags |= FLAG_SEG_END;
+            }
+            let chunk: &[u8] = if data.is_empty() {
+                &[]
+            } else {
+                let end = offset.saturating_add(segment_size).min(data.len());
+                &data[offset..end]
+            };
+            self.write_msg(&Message::XferSegment {
+                transfer_id,
+                flags,
+                data: chunk.to_vec(),
+            })?;
+            acked = self.wait_segment_ack(transfer_id, acked, total)?;
+            if data.is_empty() || offset >= data.len() {
+                break;
+            }
+            offset = offset.saturating_add(segment_size).min(data.len());
+        }
+        Ok(TransferProgress {
+            transfer_id,
+            total,
+            acked,
+        })
+    }
+
+    /// Pump events until the given transfer's acknowledgment arrives,
+    /// skipping unrelated events (keepalives, inbound bundles, acks of
+    /// other transfers). A refusal raises `SessionError::Refused`; a
+    /// link failure raises `SessionError::PartialTransfer` unless the
+    /// transfer was already fully acknowledged.
+    fn wait_segment_ack(
+        &mut self,
+        transfer_id: u64,
+        acked: u64,
+        total: u64,
+    ) -> Result<u64, SessionError> {
+        loop {
+            let event = match self.pump() {
+                Ok(event) => event,
+                Err(SessionError::Closed) | Err(SessionError::Io(_)) => {
+                    if acked >= total {
+                        return Ok(acked);
+                    }
+                    return Err(SessionError::PartialTransfer {
+                        transfer_id,
+                        acked,
+                        total,
+                    });
+                }
+                Err(e) => return Err(e),
+            };
+            match event {
+                Some(Event::Acked {
+                    transfer_id: id,
+                    received,
+                }) if id == transfer_id => return Ok(received.max(acked)),
+                Some(Event::Refused {
+                    transfer_id: id,
+                    reason,
+                }) if id == transfer_id => return Err(SessionError::Refused(reason)),
+                Some(Event::Terminated { .. }) => {
+                    if acked >= total {
+                        return Ok(acked);
+                    }
+                    return Err(SessionError::PartialTransfer {
+                        transfer_id,
+                        acked,
+                        total,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Resume an interrupted transfer after a partial acknowledgment
+    /// (reactive fragmentation, RFC 9174 section 5.2.2): the unacked
+    /// tail (see `TransferProgress::unacked_tail`) is retransmitted as
+    /// a fresh transfer over a new session, with its own XFER_INIT and
+    /// transfer id, START on its first segment and END on its last, so
+    /// only the lost remainder crosses the re-established link while
+    /// the receiver reassembles it like any other bundle.
+    pub fn send_bundle_resumed(
+        &mut self,
+        tail: &[u8],
+        segment_size: usize,
+    ) -> Result<TransferProgress, SessionError> {
+        self.send_bundle_progressive(tail, segment_size)
+    }
+
     /// Perform the session establishment handshake. The active side
     /// (which opened the TCP connection) sends its contact header first.
     pub fn handshake(&mut self, active: bool) -> Result<(), SessionError> {
@@ -648,7 +820,10 @@ impl<S: Read + Write> Session<S> {
     /// * XFER_INIT registers the incoming transfer.
     /// * XFER_SEGMENT accumulates data (single-segment policy) and, once
     ///   the announced length is reached, emits `Event::Bundle` and
-    ///   sends an XFER_ACK back to the peer.
+    ///   sends an XFER_ACK back to the peer; with the segment-ack
+    ///   contact flag negotiated, every accepted segment is also
+    ///   acknowledged immediately (RFC 9174 section 5.2.2) so a sender
+    ///   can reactively fragment on a partially-acked transfer.
     ///
     /// Returns `None` for messages with no external effect.
     pub fn pump(&mut self) -> Result<Option<Event>, SessionError> {
@@ -716,6 +891,18 @@ impl<S: Read + Write> Session<S> {
                         "transfer data complete but no END segment arrived",
                     ));
                 } else {
+                    // Per-segment acknowledgment (RFC 9174 section
+                    // 5.2.2): when the sender negotiated the segment-ack
+                    // contact flag, every accepted segment is
+                    // acknowledged immediately with the cumulative
+                    // received count and the segment's own flags.
+                    if self.peer_contact_flags & CF_SEGMENT_ACK != 0 {
+                        self.write_msg(&Message::XferAck {
+                            transfer_id: id,
+                            ack_flags: flags & (FLAG_SEG_START | FLAG_SEG_END),
+                            received,
+                        })?;
+                    }
                     None
                 }
             }
@@ -1263,5 +1450,189 @@ mod tests {
         assert_eq!(enc[2], 6);
         assert_eq!(&enc[3..], b"abcdef");
         assert_eq!(&Message::decode(&enc).unwrap(), &m);
+    }
+        assert_eq!(&Message::decode(&enc).unwrap(), &m);
+    }
+
+    #[test]
+    fn transfer_progress_tail_semantics() {
+        let full = TransferProgress { transfer_id: 3, total: 10, acked: 10 };
+        assert!(full.complete());
+        assert!(full.unacked_tail(&[0u8; 10]).is_empty());
+        let partial = TransferProgress { transfer_id: 3, total: 10, acked: 4 };
+        assert!(!partial.complete());
+        assert_eq!(partial.unacked_tail(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]), &[4, 5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn per_segment_acks_are_sent_when_negotiated() {
+        let (a_sock, p_sock) = channel();
+        let mut active = Session::new(a_sock, "dtn://node-a", 5);
+        let passive = Session::new(p_sock, "dtn://node-b", 5);
+
+        let data: Vec<u8> = (0..5000u32).map(|i| (i % 97) as u8).collect();
+
+        let passive_thread = std::thread::spawn(move || {
+            let mut passive = passive;
+            passive.handshake(false).unwrap();
+            let bundle = loop {
+                match passive.pump().unwrap() {
+                    Some(Event::Bundle(b)) => break b,
+                    _ => continue,
+                }
+            };
+            bundle
+        });
+
+        active.handshake(true).unwrap();
+        let tid = active.send_bundle_chunked(&data, 1000).unwrap();
+        // One XFER_ACK per accepted segment: five segments -> five
+        // acks with monotonically advancing cumulative counts.
+        let mut acks = Vec::new();
+        while acks.len() < 5 {
+            match active.pump().unwrap() {
+                Some(Event::Acked {
+                    transfer_id, received,
+                }) if transfer_id == tid => acks.push(received),
+                _ => continue,
+            }
+        }
+        assert_eq!(acks, vec![1000, 2000, 3000, 4000, 5000]);
+        assert_eq!(passive_thread.join().unwrap(), data);
+    }
+
+    /// Stream wrapper failing after `fail_on` write calls, simulating
+    /// a link that drops mid-transfer.
+    struct Breaky<S> {
+        inner: S,
+        writes: usize,
+        fail_on: usize,
+    }
+
+    impl<S: std::io::Read + std::io::Write> std::io::Read for Breaky<S> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.inner.read(buf)
+        }
+    }
+
+    impl<S: std::io::Read + std::io::Write> std::io::Write for Breaky<S> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            if self.writes >= self.fail_on {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "link down",
+                ))
+            } else {
+                self.inner.write(buf)
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    /// The unacknowledged tail of `data` after `acked` bytes.
+    fn active_tail(data: &[u8], acked: u64) -> Vec<u8> {
+        let p = TransferProgress {
+            transfer_id: 0,
+            total: data.len() as u64,
+            acked,
+        };
+        p.unacked_tail(data).to_vec()
+    }
+
+    #[test]
+    fn progressive_transfer_survives_mid_transfer_link_failure() {
+        let (a_sock, p_sock) = channel();
+        let mut passive = Session::new(p_sock, "dtn://node-b", 5);
+        let data: Vec<u8> = (0..10000u32).map(|i| (i % 251) as u8).collect();
+
+        let passive_thread = std::thread::spawn(move || {
+            passive.handshake(false).unwrap();
+            // Receive as much as arrives; the transfer never completes.
+            loop {
+                match passive.pump() {
+                    Ok(Some(Event::Bundle(_))) => panic!("transfer must not complete"),
+                    Ok(_) => continue,
+                    Err(SessionError::Closed) => break,
+                    Err(e) => panic!("receiver failed: {e:?}"),
+                }
+            }
+        });
+
+        let mut active = Session::new(
+            Breaky {
+                inner: a_sock,
+                writes: 0,
+                fail_on: 5,
+            },
+            "dtn://node-a",
+            5,
+        );
+        active.handshake(true).unwrap();
+        // Writes so far: contact header (1), SESS_ACK (2). The failure
+        // hits XFER_SEGMENT #2 (XFER_INIT 3, segment 1: 4, segment 2:
+        // 5) after segment 1 was acknowledged.
+        let err = active.send_bundle_progressive(&data, 1000).unwrap_err();
+        let (acked, total) = match err {
+            SessionError::PartialTransfer { acked, total, .. } => (acked, total),
+            other => panic!("expected PartialTransfer, got {other:?}"),
+        };
+        assert_eq!(total, 10000);
+        assert_eq!(acked, 1000);
+
+        // Reactive fragmentation: the unacked tail becomes a fresh
+        // transfer over a new session.
+        let tail = active_tail(&data, acked);
+        assert_eq!(tail.len(), 9000);
+        drop(active); // break the receiver's read so it can exit
+        passive_thread.join().unwrap();
+
+        let (a2, p2) = channel();
+        let mut resumed_peer = Session::new(p2, "dtn://node-b", 5);
+        let tail_clone = tail.clone();
+        let resumed_thread = std::thread::spawn(move || {
+            resumed_peer.handshake(false).unwrap();
+            let bundle = loop {
+                match resumed_peer.pump().unwrap() {
+                    Some(Event::Bundle(b)) => break b,
+                    _ => continue,
+                }
+            };
+            (bundle, tail_clone)
+        });
+        let mut active2 = Session::new(a2, "dtn://node-a", 5);
+        active2.handshake(true).unwrap();
+        let prog = active2.send_bundle_resumed(&tail, 1000).unwrap();
+        assert!(prog.complete());
+        assert_eq!(prog.acked, 9000);
+        let (got, expected) = resumed_thread.join().unwrap();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn progressive_transfer_surfaces_refusal() {
+        let (a_sock, p_sock) = channel();
+        let mut active = Session::new(a_sock, "dtn://node-a", 5);
+        let mut passive = Session::new(p_sock, "dtn://node-b", 5);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let passive_thread = std::thread::spawn(move || {
+            passive.handshake(false).unwrap();
+            passive
+                .write_msg(&Message::XferRefuse {
+                    transfer_id: 1,
+                    reason: 3,
+                })
+                .unwrap();
+            let _ = rx.recv();
+        });
+        active.handshake(true).unwrap();
+        match active.send_bundle_progressive(b"refuse me", 4) {
+            Err(SessionError::Refused(3)) => {}
+            other => panic!("expected Refused(3), got {other:?}"),
+        }
+        let _ = tx.send(());
+        passive_thread.join().unwrap();
     }
 }

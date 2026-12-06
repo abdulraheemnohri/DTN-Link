@@ -1,4 +1,32 @@
+## 0.38.0 (2026-12-06)
 
+Phase 39 — per-segment XFER_ACKs and reactive fragmentation on
+partially-acked TCPCLv4 transfers (RFC 9174 section 5.2.2, the "Next"
+item of the Phase 38 roadmap).
+
+- Receiver side: `Session::pump` now acknowledges every accepted
+  XFER_SEGMENT as soon as the sender negotiated the segment-ack
+  contact flag — each XFER_ACK carries the cumulative received count
+  and the acknowledged segment's flags; senders that only wait for
+  the transfer-completing ack are unaffected.
+- Sender side: `Session::send_bundle_progressive(data, segment_size)`
+  waits for each segment's XFER_ACK before sending the next and
+  returns a `TransferProgress { transfer_id, total, acked }`.
+- Interruption safety: a mid-transfer link failure fails with
+  `SessionError::PartialTransfer { transfer_id, acked, total }`
+  instead of a plain I/O error; `TransferProgress::unacked_tail`
+  yields the unacknowledged bytes and `Session::send_bundle_resumed`
+  retransmits them as a fresh transfer over a new session (reactive
+  fragmentation), so only the lost remainder crosses the
+  re-established link. Peer refusals surface as
+  `SessionError::Refused`.
+- 4 new tests: the per-segment ack sequence over real loopback TCP, a
+  progressive transfer that survives a simulated mid-transfer link
+  drop and resumes the unacked tail over a fresh session, refusal
+  surfacing, and the progress/tail semantics.
+- docs: tcpclv4.md Phase 39 section (moved out of honest scope);
+  architecture.md Phase 39 section + roadmap; README status +
+  component row + standards; workspace 0.38.0.
 ## 0.37.0 (2026-12-05)
 
 Phase 38 — pass planning: link scheduling across the gateway
