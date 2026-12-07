@@ -22,8 +22,11 @@
 //! Each XFER_SEGMENT encodes its data length as an SDNV before the
 //! data octets, so the receiver reassembles segments without assuming
 //! the remainder of the announced length (the length field of
-//! section 5.2.2). Honest scope: TLS (section 4.4) is not
-//! offered (CAN_TLS is never set) and extension items are future work.
+//! section 5.2.2). Extension items (Phase 40): session extension
+//! blocks (SEBs) per RFC 9174 section 4.8 (carried in the contact
+//! header, before SESS_INIT) and 5.2.5 (appended to XFER_SEGMENT),
+//! with critical-item refusal. Honest scope: TLS (section 4.4) is
+//! not offered (CAN_TLS is never set).
 
 use super::sdnv;
 use std::io::{ErrorKind, Read, Write};
@@ -80,6 +83,23 @@ pub const TERM_IDLE_TIMEOUT: u8 = 0x01;
 /// SESS_TERM reason: local policy / other.
 pub const TERM_OTHER: u8 = 0x02;
 
+/// XFER_REFUSE reason: unspecified.
+pub const XFER_REFUSE_UNKNOWN: u8 = 0x00;
+/// XFER_REFUSE reason: the transfer was already completed.
+pub const XFER_REFUSE_COMPLETED: u8 = 0x01;
+/// XFER_REFUSE reason: no primary application is registered to
+/// receive the bundle.
+pub const XFER_REFUSE_NO_RECEIVER: u8 = 0x02;
+/// XFER_REFUSE reason: remote resources are exhausted.
+pub const XFER_REFUSE_RESOURCE_EXHAUSTED: u8 = 0x03;
+
+/// Extension item flag: the receiving entity must understand the
+/// extension item to process the message or transfer it is attached
+/// to (RFC 9174 sections 4.8 and 5.2.5).
+pub const SEB_FLAG_CRITICAL: u8 = 0x01;
+/// Extension item flag: the last extension item of the chain.
+pub const SEB_FLAG_END_OF_EXTENSIONS: u8 = 0x02;
+
 /// Errors produced by the TCPCLv4 session layer.
 #[derive(Debug)]
 pub enum SessionError {
@@ -104,6 +124,9 @@ pub enum SessionError {
         acked: u64,
         total: u64,
     },
+    /// The peer sent a critical extension item (RFC 9174 sections 4.8
+    /// and 5.2.5) this implementation cannot process.
+    UnsupportedExtension(u64),
 }
 
 impl std::fmt::Display for SessionError {
@@ -124,6 +147,9 @@ impl std::fmt::Display for SessionError {
                 f,
                 "transfer {transfer_id} partially acknowledged: {acked}/{total} bytes"
             ),
+            SessionError::UnsupportedExtension(t) => {
+                write!(f, "unsupported critical extension item (type {t})")
+            }
         }
     }
 }
@@ -136,6 +162,98 @@ fn map_io(e: std::io::Error) -> SessionError {
     } else {
         SessionError::Io(e)
     }
+}
+
+/// One TCPCLv4 extension item (RFC 9174 sections 4.8 and 5.2.5): an
+/// extension type with optional data octets and the critical flag.
+/// Session extension items extend the session and are carried in the
+/// contact header (after the version octet, before SESS_INIT);
+/// transfer extension items extend a single transfer and are appended
+/// to XFER_SEGMENT messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionItem {
+    /// The extension type (the IANA "TCPCL Session Extension Types" /
+    /// "TCPCL Transfer Extension Types" registries).
+    pub ext_type: u64,
+    /// True when the receiving entity must understand the extension.
+    pub critical: bool,
+    /// Extension data octets (possibly empty).
+    pub data: Vec<u8>,
+}
+
+impl ExtensionItem {
+    pub fn new(ext_type: u64, critical: bool, data: &[u8]) -> Self {
+        ExtensionItem {
+            ext_type,
+            critical,
+            data: data.to_vec(),
+        }
+    }
+}
+
+/// Encode one extension item in the full SEB form: flags octet, SDNV
+/// extension type, SDNV data length, data octets. `end_of_extensions`
+/// sets the END-OF-EXTENSIONS flag, which the last item of a chain
+/// carries.
+pub fn encode_extension_item(item: &ExtensionItem, end_of_extensions: bool, out: &mut Vec<u8>) {
+    let mut flags = 0u8;
+    if item.critical {
+        flags |= SEB_FLAG_CRITICAL;
+    }
+    if end_of_extensions {
+        flags |= SEB_FLAG_END_OF_EXTENSIONS;
+    }
+    out.push(flags);
+    sdnv::encode_into(item.ext_type, out);
+    sdnv::encode_into(item.data.len() as u64, out);
+    out.extend_from_slice(&item.data);
+}
+
+/// Encode a chain of extension items, setting END-OF-EXTENSIONS on the
+/// last item. An empty chain encodes nothing.
+pub fn encode_extension_chain(items: &[ExtensionItem], out: &mut Vec<u8>) {
+    for (i, item) in items.iter().enumerate() {
+        encode_extension_item(item, i + 1 == items.len(), out);
+    }
+}
+
+/// Decode one extension item from the front of `buf`; returns the item
+/// and the number of octets consumed.
+pub fn decode_extension_item(buf: &[u8]) -> Result<(ExtensionItem, usize), SessionError> {
+    if buf.is_empty() {
+        return Err(SessionError::Protocol("empty extension item"));
+    }
+    let flags = buf[0];
+    if flags & !(SEB_FLAG_CRITICAL | SEB_FLAG_END_OF_EXTENSIONS) != 0 {
+        return Err(SessionError::Protocol("unknown extension item flags"));
+    }
+    let (ext_type, rest) = split_sdnv(&buf[1..])?;
+    let (dlen, rest) = split_sdnv(rest)?;
+    let dlen = dlen as usize;
+    let head = buf.len() - rest.len();
+    if rest.len() < dlen {
+        return Err(SessionError::Protocol("short extension item data"));
+    }
+    Ok((
+        ExtensionItem {
+            ext_type,
+            critical: flags & SEB_FLAG_CRITICAL != 0,
+            data: rest[..dlen].to_vec(),
+        },
+        head + dlen,
+    ))
+}
+
+/// Decode a whole chain of extension items from `buf`.
+pub fn decode_extension_chain(buf: &[u8]) -> Result<Vec<ExtensionItem>, SessionError> {
+    let mut items = Vec::new();
+    let mut rest = buf;
+    while !rest.is_empty() {
+        let (item, used) = decode_extension_item(rest)?;
+        items.push(item);
+        rest = &rest[used..];
+    }
+    Ok(items)
 }
 
 /// One decoded TCPCLv4 message.
@@ -397,6 +515,19 @@ pub struct Session<S: Read + Write> {
     pub negotiated_keepalive: u16,
     next_transfer_id: u64,
     incoming: Option<(u64, u64, Vec<u8>)>,
+    /// Extension items offered in our contact header (session
+    /// extensions, RFC 9174 section 4.8).
+    session_extensions: Vec<ExtensionItem>,
+    /// Extension items received from the peer's contact header.
+    pub peer_session_extensions: Vec<ExtensionItem>,
+    /// Transfer extension items received with the most recent
+    /// XFER_SEGMENT (RFC 9174 section 5.2.5). For a completed transfer
+    /// these are the items attached to its final segment.
+    pub last_transfer_extensions: Vec<ExtensionItem>,
+    /// One decoded-ahead octet: the first octet after an extension
+    /// chain, which begins the next message and must not be consumed
+    /// by the chain parser.
+    lookahead: Option<u8>,
 }
 
 impl<S: Read + Write> Session<S> {
@@ -410,7 +541,19 @@ impl<S: Read + Write> Session<S> {
             negotiated_keepalive: keepalive_secs,
             next_transfer_id: 1,
             incoming: None,
+            session_extensions: Vec::new(),
+            peer_session_extensions: Vec::new(),
+            last_transfer_extensions: Vec::new(),
+            lookahead: None,
         }
+    }
+
+    /// Offer session extension items in our contact header (RFC 9174
+    /// section 4.8). A peer that cannot process a critical item
+    /// refuses the session.
+    pub fn with_session_extensions(mut self, items: Vec<ExtensionItem>) -> Self {
+        self.session_extensions = items;
+        self
     }
 
     pub fn send_keepalive(&mut self) -> Result<(), SessionError> {
@@ -445,6 +588,22 @@ impl<S: Read + Write> Session<S> {
         data: &[u8],
         segment_size: usize,
     ) -> Result<u64, SessionError> {
+        self.send_bundle_with_extensions(data, segment_size, &[])
+    }
+
+    /// Send one bundle as a transfer split into segments of at most
+    /// `segment_size` bytes, appending the given transfer extension
+    /// items (RFC 9174 section 5.2.5) to the final (END) segment: the
+    /// extension chain travels with the segment that completes the
+    /// bundle, so the receiver associates the items with the received
+    /// bundle. An empty chain encodes nothing and the wire format is
+    /// then identical to `send_bundle_chunked`.
+    pub fn send_bundle_with_extensions(
+        &mut self,
+        data: &[u8],
+        segment_size: usize,
+        extensions: &[ExtensionItem],
+    ) -> Result<u64, SessionError> {
         if segment_size == 0 {
             return Err(SessionError::Protocol("segment size must be non-zero"));
         }
@@ -454,12 +613,20 @@ impl<S: Read + Write> Session<S> {
             transfer_id,
             length: data.len() as u64,
         })?;
-        if data.is_empty() {
-            self.write_msg(&Message::XferSegment {
+        let mut send_segment = |flags: u8, chunk: &[u8]| -> Result<(), SessionError> {
+            let mut seg = Message::XferSegment {
                 transfer_id,
-                flags: FLAG_SEG_START | FLAG_SEG_END,
-                data: Vec::new(),
-            })?;
+                flags,
+                data: chunk.to_vec(),
+            }
+            .encode();
+            if flags & FLAG_SEG_END != 0 {
+                encode_extension_chain(extensions, &mut seg);
+            }
+            self.write_all_raw(&seg)
+        };
+        if data.is_empty() {
+            send_segment(FLAG_SEG_START | FLAG_SEG_END, &[])?;
             return Ok(transfer_id);
         }
         let mut offset = 0usize;
@@ -472,11 +639,7 @@ impl<S: Read + Write> Session<S> {
             if end == data.len() {
                 flags |= FLAG_SEG_END;
             }
-            self.write_msg(&Message::XferSegment {
-                transfer_id,
-                flags,
-                data: data[offset..end].to_vec(),
-            })?;
+            send_segment(flags, &data[offset..end])?;
             offset = end;
             if offset >= data.len() {
                 break;
@@ -679,6 +842,7 @@ impl<S: Read + Write> Session<S> {
         let mut out = Vec::with_capacity(16 + self.local_eid.len());
         out.extend_from_slice(&MAGIC);
         out.push(VERSION);
+        encode_extension_chain(&self.session_extensions, &mut out);
         out.extend_from_slice(&init.encode());
         self.stream.write_all(&out).map_err(SessionError::Io)?;
         self.stream.flush().map_err(SessionError::Io)
@@ -696,7 +860,7 @@ impl<S: Read + Write> Session<S> {
 
     /// Read and validate the peer's contact header and first message.
     fn read_contact(&mut self) -> Result<(), SessionError> {
-        let head = self.read_exact_n(6)?;
+        let head = self.read_exact_n(5)?;
         if head[0..4] != MAGIC[..] {
             return Err(SessionError::BadMagic([head[0], head[1], head[2], head[3]]));
         }
@@ -704,7 +868,24 @@ impl<S: Read + Write> Session<S> {
             let _ = self.send_refusal(REFUSE_VERSION);
             return Err(SessionError::UnsupportedVersion(head[4]));
         }
-        let mtype = head[5] >> 4;
+        // Session extension items (RFC 9174 section 4.8) may follow
+        // the contact header, before the first message. The chain is
+        // sent in the same flush as the SESS_INIT that follows it, so
+        // this parse never waits on a future message.
+        self.peer_session_extensions = self.read_extension_chain()?;
+        // A critical session extension this entity cannot process
+        // fails the session (RFC 9174 section 4.8).
+        let critical_type = self
+            .peer_session_extensions
+            .iter()
+            .find(|e| e.critical)
+            .map(|e| e.ext_type);
+        if let Some(ext_type) = critical_type {
+            let _ = self.send_refusal(REFUSE_UNKNOWN);
+            return Err(SessionError::UnsupportedExtension(ext_type));
+        }
+        let header = self.read_u8()?;
+        let mtype = header >> 4;
         if mtype == MSG_SESS_REFUSE {
             let reason = self.read_u8()?;
             return Err(SessionError::Refused(reason));
@@ -714,7 +895,7 @@ impl<S: Read + Write> Session<S> {
                 "expected SESS_INIT as first message",
             ));
         }
-        match self.read_message_body(head[5])? {
+        match self.read_message_body(header)? {
             Message::SessInit {
                 flags,
                 keepalive,
@@ -801,6 +982,7 @@ impl<S: Read + Write> Session<S> {
                     ));
                 }
                 let data = self.read_exact_n(dlen as usize)?;
+                self.last_transfer_extensions = self.read_extension_chain()?;
                 Message::XferSegment {
                     transfer_id,
                     flags,
@@ -842,6 +1024,22 @@ impl<S: Read + Write> Session<S> {
                 flags,
                 data,
             } => {
+                // RFC 9174 section 5.2.5: a critical transfer
+                // extension this entity cannot process must cause the
+                // transfer to be refused.
+                let critical_type = self
+                    .last_transfer_extensions
+                    .iter()
+                    .find(|e| e.critical)
+                    .map(|e| e.ext_type);
+                if let Some(ext_type) = critical_type {
+                    self.incoming = None;
+                    self.write_msg(&Message::XferRefuse {
+                        transfer_id,
+                        reason: XFER_REFUSE_UNKNOWN,
+                    })?;
+                    return Err(SessionError::UnsupportedExtension(ext_type));
+                }
                 let (id, length, have) = match self.incoming.as_ref() {
                     Some((id, length, buf)) => (*id, *length, buf.len()),
                     None => {
@@ -932,12 +1130,18 @@ impl<S: Read + Write> Session<S> {
     }
 
     fn write_msg(&mut self, msg: &Message) -> Result<(), SessionError> {
-        let bytes = msg.encode();
-        self.stream.write_all(&bytes).map_err(SessionError::Io)?;
+        self.write_all_raw(&msg.encode())
+    }
+
+    fn write_all_raw(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
+        self.stream.write_all(bytes).map_err(SessionError::Io)?;
         self.stream.flush().map_err(SessionError::Io)
     }
 
     fn read_u8(&mut self) -> Result<u8, SessionError> {
+        if let Some(b) = self.lookahead.take() {
+            return Ok(b);
+        }
         let mut b = [0u8; 1];
         match self.stream.read(&mut b) {
             Ok(0) => Err(SessionError::Closed),
@@ -947,11 +1151,57 @@ impl<S: Read + Write> Session<S> {
     }
 
     fn read_exact_n(&mut self, n: usize) -> Result<Vec<u8>, SessionError> {
-        let mut buf = vec![0u8; n];
-        match self.stream.read_exact(&mut buf) {
-            Ok(()) => Ok(buf),
-            Err(e) => Err(map_io(e)),
+        if n == 0 {
+            return Ok(Vec::new());
         }
+        let mut buf = Vec::with_capacity(n);
+        if let Some(b) = self.lookahead.take() {
+            buf.push(b);
+        }
+        if buf.len() < n {
+            let mut rest = vec![0u8; n - buf.len()];
+            match self.stream.read_exact(&mut rest) {
+                Ok(()) => {}
+                Err(e) => return Err(map_io(e)),
+            }
+            buf.extend_from_slice(&rest);
+        }
+        Ok(buf)
+    }
+
+    /// Read a chain of extension items (RFC 9174 sections 4.8 and
+    /// 5.2.5). The first octet of an extension item is its flags
+    /// octet (0x00-0x03); no valid TCPCL message starts with such an
+    /// octet (message type 0 is unassigned), so a larger octet ends
+    /// the chain and is pushed back as the one-octet lookahead for the
+    /// next message read.
+    fn read_extension_chain(&mut self) -> Result<Vec<ExtensionItem>, SessionError> {
+        let mut items = Vec::new();
+        loop {
+            let flags = self.read_u8()?;
+            if flags > SEB_FLAG_END_OF_EXTENSIONS {
+                // Not an extension flags octet: the chain is over and
+                // this octet starts the next message.
+                self.lookahead = Some(flags);
+                break;
+            }
+            if flags & !(SEB_FLAG_CRITICAL | SEB_FLAG_END_OF_EXTENSIONS) != 0 {
+                return Err(SessionError::Protocol("unknown extension item flags"));
+            }
+            let ext_type = self.read_sdnv()?;
+            let dlen = self.read_sdnv()? as usize;
+            let data = self.read_exact_n(dlen)?;
+            let end = flags & SEB_FLAG_END_OF_EXTENSIONS != 0;
+            items.push(ExtensionItem {
+                ext_type,
+                critical: flags & SEB_FLAG_CRITICAL != 0,
+                data,
+            });
+            if end {
+                break;
+            }
+        }
+        Ok(items)
     }
 
     /// Read one SDNV octet by octet.
@@ -1451,8 +1701,6 @@ mod tests {
         assert_eq!(&enc[3..], b"abcdef");
         assert_eq!(&Message::decode(&enc).unwrap(), &m);
     }
-        assert_eq!(&Message::decode(&enc).unwrap(), &m);
-    }
 
     #[test]
     fn transfer_progress_tail_semantics() {
@@ -1634,5 +1882,166 @@ mod tests {
         }
         let _ = tx.send(());
         passive_thread.join().unwrap();
+    }
+
+    #[test]
+    fn extension_item_roundtrip() {
+        let items = vec![
+            ExtensionItem::new(0x01, true, b"metadata"),
+            ExtensionItem::new(0x8000_0001, false, &[]),
+        ];
+        let mut buf = Vec::new();
+        encode_extension_chain(&items, &mut buf);
+        assert_eq!(buf[0], SEB_FLAG_CRITICAL);
+        let decoded = decode_extension_chain(&buf).unwrap();
+        assert_eq!(decoded, items);
+        // The multi-octet SDNV extension type survives the wire.
+        assert_eq!(decoded[1].ext_type, 0x8000_0001);
+    }
+
+    #[test]
+    fn extension_chain_flags_and_malformed_input() {
+        // A single-item chain carries END-OF-EXTENSIONS; a critical
+        // single item carries both flag bits.
+        let mut buf = Vec::new();
+        encode_extension_chain(&[ExtensionItem::new(7, false, &[])], &mut buf);
+        assert_eq!(buf[0], SEB_FLAG_END_OF_EXTENSIONS);
+        buf.clear();
+        encode_extension_chain(&[ExtensionItem::new(7, true, &[])], &mut buf);
+        assert_eq!(buf[0], SEB_FLAG_CRITICAL | SEB_FLAG_END_OF_EXTENSIONS);
+        // Reserved flag bits are a protocol violation.
+        assert!(decode_extension_item(&[0x04, 7, 0]).is_err());
+        // Truncated item data is a protocol violation.
+        let mut truncated = Vec::new();
+        encode_extension_item(&ExtensionItem::new(1, false, b"abcd"), true, &mut truncated);
+        assert!(decode_extension_item(&truncated[..truncated.len() - 1]).is_err());
+        // An empty chain encodes nothing.
+        let mut empty = Vec::new();
+        encode_extension_chain(&[], &mut empty);
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn session_extension_items_roundtrip() {
+        let (a_sock, p_sock) = channel();
+        let mut active = Session::new(a_sock, "dtn://node-a", 5)
+            .with_session_extensions(vec![ExtensionItem::new(0x10, false, b"v1")]);
+        let mut passive = Session::new(p_sock, "dtn://node-b", 5);
+        let th = std::thread::spawn(move || {
+            passive.handshake(false).unwrap();
+            passive.peer_session_extensions.clone()
+        });
+        active.handshake(true).unwrap();
+        assert!(active.peer_session_extensions.is_empty());
+        let peer_exts = th.join().unwrap();
+        assert_eq!(peer_exts, vec![ExtensionItem::new(0x10, false, b"v1")]);
+    }
+
+    #[test]
+    fn critical_session_extension_fails_handshake() {
+        let (a_sock, p_sock) = channel();
+        let passive = Session::new(p_sock, "dtn://node-b", 5)
+            .with_session_extensions(vec![ExtensionItem::new(0x7f, true, &[])]);
+        let th = std::thread::spawn(move || {
+            let mut passive = passive;
+            // The peer refuses the session; the failure mode on this
+            // side is irrelevant, the active side's error is asserted.
+            let _ = passive.handshake(false);
+        });
+        let mut active = Session::new(a_sock, "dtn://node-a", 5);
+        match active.handshake(true) {
+            Err(SessionError::UnsupportedExtension(0x7f)) => {}
+            other => panic!("expected UnsupportedExtension, got {other:?}"),
+        }
+        drop(active);
+        th.join().unwrap();
+    }
+
+    #[test]
+    fn transfer_extension_items_roundtrip() {
+        let (a_sock, p_sock) = channel();
+        let mut active = Session::new(a_sock, "dtn://node-a", 5);
+        let passive = Session::new(p_sock, "dtn://node-b", 5);
+        let exts = vec![
+            ExtensionItem::new(0x21, false, b"sha256:abcd"),
+            ExtensionItem::new(0x22, false, &[]),
+        ];
+        let exts_clone = exts.clone();
+        let th = std::thread::spawn(move || {
+            let mut passive = passive;
+            passive.handshake(false).unwrap();
+            let bundle = loop {
+                match passive.pump().unwrap() {
+                    Some(Event::Bundle(b)) => break b,
+                    _ => continue,
+                }
+            };
+            (bundle, passive.last_transfer_extensions.clone())
+        });
+        active.handshake(true).unwrap();
+        let data = b"bundle with transfer extensions";
+        let tid = active.send_bundle_with_extensions(data, 7, &exts).unwrap();
+        assert_eq!(tid, 1);
+        let (got, got_exts) = th.join().unwrap();
+        assert_eq!(got, data);
+        assert_eq!(got_exts, exts_clone);
+    }
+
+    #[test]
+    fn critical_transfer_extension_is_refused() {
+        let (a_sock, p_sock) = channel();
+        let mut sender = Session::new(a_sock, "dtn://node-a", 5);
+        let receiver = Session::new(p_sock, "dtn://node-b", 5);
+        let th = std::thread::spawn(move || {
+            let mut receiver = receiver;
+            receiver.handshake(false).unwrap();
+            loop {
+                match receiver.pump() {
+                    Ok(None) => continue,
+                    Ok(Some(_)) => continue,
+                    Err(SessionError::UnsupportedExtension(0x33)) => break,
+                    Err(e) => panic!("expected UnsupportedExtension, got {e:?}"),
+                }
+            }
+        });
+        sender.handshake(true).unwrap();
+        sender
+            .write_msg(&Message::XferInit {
+                transfer_id: 1,
+                length: 1,
+            })
+            .unwrap();
+        let mut seg = Message::XferSegment {
+            transfer_id: 1,
+            flags: FLAG_SEG_START | FLAG_SEG_END,
+            data: b"x".to_vec(),
+        }
+        .encode();
+        encode_extension_chain(&[ExtensionItem::new(0x33, true, &[])], &mut seg);
+        sender.stream.write_all(&seg).unwrap();
+        sender.stream.flush().unwrap();
+        let refused = loop {
+            match sender.pump().unwrap() {
+                Some(Event::Refused { transfer_id, reason }) => {
+                    break (transfer_id, reason);
+                }
+                _ => continue,
+            }
+        };
+        assert_eq!(refused, (1, XFER_REFUSE_UNKNOWN));
+        th.join().unwrap();
+    }
+
+    #[test]
+    fn xfer_refuse_reason_codes() {
+        assert_eq!(XFER_REFUSE_UNKNOWN, 0x00);
+        assert_eq!(XFER_REFUSE_COMPLETED, 0x01);
+        assert_eq!(XFER_REFUSE_NO_RECEIVER, 0x02);
+        assert_eq!(XFER_REFUSE_RESOURCE_EXHAUSTED, 0x03);
+        let m = Message::XferRefuse {
+            transfer_id: 11,
+            reason: XFER_REFUSE_RESOURCE_EXHAUSTED,
+        };
+        assert_eq!(Message::decode(&m.encode()).unwrap(), m);
     }
 }

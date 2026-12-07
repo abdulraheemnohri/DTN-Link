@@ -1,3 +1,44 @@
+## 0.39.0 (2026-12-07)
+
+Phase 40 — TCPCLv4 session/transfer extension items (RFC 9174
+sections 4.8 and 5.2.5, the "Next" item of the Phase 39 roadmap).
+
+- dtn-tcpcl::v4::ExtensionItem models one session extension block
+  (SEB): SDNV extension type, optional data octets, CRITICAL flag.
+  encode_extension_item/encode_extension_chain emit the full SEB form
+  with END-OF-EXTENSIONS on the last chain item;
+  decode_extension_item/decode_extension_chain parse chains back and
+  reject reserved flag bits and truncated data.
+- Session extensions (section 4.8) ride in the contact header, after
+  the version octet and before SESS_INIT (Session::
+  with_session_extensions / Session::peer_session_extensions). The
+  chain is flushed together with the SESS_INIT that follows it, so
+  the receiving parse never blocks on a future message. A critical
+  item the entity cannot process fails the session with
+  SessionError::UnsupportedExtension after a SESS_REFUSE.
+- Transfer extensions (section 5.2.5) are appended to the final (END)
+  XFER_SEGMENT by Session::send_bundle_with_extensions(data,
+  segment_size, &items); the receiver surfaces the chain of the most
+  recent segment as Session::last_transfer_extensions. A critical
+  item the receiver cannot process refuses the transfer with
+  XFER_REFUSE (reason 0, XFER_REFUSE_UNKNOWN) and raises
+  SessionError::UnsupportedExtension; non-critical unknown items are
+  kept.
+- XFER_REFUSE reason codes named per the RFC registry:
+  XFER_REFUSE_UNKNOWN/COMPLETED/NO_RECEIVER/RESOURCE_EXHAUSTED.
+- An empty chain encodes nothing, so sessions and transfers that do
+  not use extensions keep the exact Phase 39 wire format; the daemon
+  and CLI are unchanged.
+- 7 new tests: SEB codec round-trip (incl. multi-octet SDNV types),
+  flag/malformed-input semantics, session-extension round trip over
+  real loopback TCP, critical session extension failing the
+  handshake, transfer-extension round trip, critical transfer
+  extension refused with the unknown reason code, and the
+  XFER_REFUSE reason-code constants.
+- docs: tcpclv4.md Phase 40 section (moved out of honest scope);
+  architecture.md Phase 40 section + roadmap; README status + rows +
+  standards; workspace 0.39.0. Also fixed duplicated test lines in
+  the dtn-tcpcl test module.
 ## 0.38.0 (2026-12-06)
 
 Phase 39 — per-segment XFER_ACKs and reactive fragmentation on

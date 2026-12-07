@@ -140,7 +140,9 @@ unpinned client certificate fails the TLS handshake on both sides.
   SHOULD listen on a TLS-capable port; operators choose the port)
   and an automated CA / certificate issuance flow (operators pin
   certificate fingerprints out of band, as with the keyring).
-- Transfer/session extension items (sections 4.8 and 5.2.5).
+- Well-known-port TLS discovery and automated certificate
+  issuance remain the only open items.
+
 ## Using the session driver
 
     use dtn_tcpcl::v4::{Event, Session};
@@ -199,3 +201,43 @@ loop (resuming a partial transfer is the caller's decision, because
 re-queueing the tail into the storage engine is a routing-policy
 choice); per-segment acks are emitted only when the sender negotiated
 the segment-ack contact flag, so older peers are unaffected.
+
+## Session and transfer extension items (Phase 40)
+
+RFC 9174 sections 4.8 and 5.2.5 extension items are implemented in
+`dtn_tcpcl::v4`:
+
+- `ExtensionItem` models one session extension block (SEB): an SDNV
+  extension type, optional data octets and the CRITICAL flag.
+  `encode_extension_item` / `encode_extension_chain` emit the full SEB
+  form (flags octet, SDNV type, SDNV length, data) with
+  END-OF-EXTENSIONS set on the last item of a chain;
+  `decode_extension_item` / `decode_extension_chain` parse them back,
+  rejecting reserved flag bits and truncated data.
+- Session extensions (section 4.8) ride in the contact header, after
+  the version octet and before SESS_INIT:
+  `Session::with_session_extensions` offers them and the peer's chain
+  lands in `Session::peer_session_extensions`. The chain is sent in
+  the same flush as the SESS_INIT that follows it, so the receiver's
+  parse never blocks on a future message. A critical item the
+  receiving entity cannot process fails the session with
+  `SessionError::UnsupportedExtension` after a SESS_REFUSE.
+- Transfer extensions (section 5.2.5) are appended to the final (END)
+  XFER_SEGMENT by `Session::send_bundle_with_extensions(data,
+  segment_size, &items)`; the receiver exposes the chain of the most
+  recent segment as `Session::last_transfer_extensions` (for a
+  completed transfer, the items that traveled with the bundle). A
+  critical item the receiver cannot process refuses the transfer with
+  XFER_REFUSE (reason 0, `XFER_REFUSE_UNKNOWN`) and raises
+  `SessionError::UnsupportedExtension`; non-critical unknown items are
+  kept and surfaced to the application.
+- XFER_REFUSE reason codes (section 5.2.4 / the IANA registry):
+  `XFER_REFUSE_UNKNOWN` (0), `XFER_REFUSE_COMPLETED` (1),
+  `XFER_REFUSE_NO_RECEIVER` (2), `XFER_REFUSE_RESOURCE_EXHAUSTED` (3).
+- An empty chain encodes nothing: sessions and transfers that do not
+  use extensions have the exact Phase 39 wire format.
+
+Honest scope: no extension type is registered or interpreted by
+DTN-Link itself (the IANA extension-type registries are empty); the
+machinery is the interoperable framing plus the critical-item refusal
+policy. A peer that never sends SEBs is fully compatible.

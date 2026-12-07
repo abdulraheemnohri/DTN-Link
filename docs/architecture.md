@@ -653,6 +653,29 @@ fresh TLE for horizons beyond a few days (tle_feed automates the
 fetch); overlapping windows of different stations dial
 independently.
 
+### TCPCLv4 extension items (Phase 40)
+
+The TCPCLv4 session now speaks the RFC 9174 extension machinery.
+dtn_tcpcl::v4::ExtensionItem models one session extension block (SEB):
+SDNV type, optional data, CRITICAL flag; the codec emits the full SEB
+form with END-OF-EXTENSIONS on the last chain item and parses chains
+back, rejecting reserved flag bits. Session extensions (section 4.8)
+travel in the contact header between the version octet and SESS_INIT
+(with_session_extensions / peer_session_extensions); the chain is
+flushed with the SESS_INIT that follows it, so the receiving parse
+never blocks. Transfer extensions (section 5.2.5) are appended to the
+final END XFER_SEGMENT (send_bundle_with_extensions) and surfaced on
+the receiver as last_transfer_extensions. A critical item the entity
+cannot process fails the session (after SESS_REFUSE) or refuses the
+transfer (XFER_REFUSE, reason XFER_REFUSE_UNKNOWN) with
+SessionError::UnsupportedExtension; non-critical unknown items are
+kept. The XFER_REFUSE reason-code constants (UNKNOWN/COMPLETED/
+NO_RECEIVER/RESOURCE_EXHAUSTED) are named per the RFC registry. An
+empty chain encodes nothing, so the Phase 39 wire format is
+unchanged for peers that send no SEBs. Tests cover the codec, both
+round trips over real loopback TCP, and both critical-item refusal
+paths.
+
 ## Roadmap
 
 - Phases 5-6, 8 security (done): BIB integrity, BCB confidentiality, keyring trust store, secured contacts with TOFU key learning.
@@ -686,5 +709,6 @@ independently.
 - Done: Phase 37 SDP4 cross-validation — dtn-gateway::sdp4 verified against the published Vallado tcppver.out corpus (as distributed with python-sgp4/satellite-js): ITALSAT 2 (24208, one-day synchronous resonance) and XM-3 (28626, near-equatorial), 13 TEME vectors each over one day at 120-minute steps; all 26 vectors reproduced within 0.7 km / 5e-5 km/s (corpus rounding), asserted per component in the sdp4 test suite; implementation cross-checked term-by-term against python-sgp4 propagation.py with no defects found. Workspace 0.36.0.
 - Done: Phase 38 pass planning — dtn-gateway::pass_plan (SatPass entry, merged start-ordered PassSchedule from the validated SGP4/SDP4 predictor, action/open_addrs/next_event scheduling decisions, ContactPlan emission, PassScheduler::step/run driving real gateway contacts during open passes with per-station failure isolation and an injectable clock), `dtn-link tle schedule` CLI, docs/gateways.md section, live loopback tests; workspace 0.37.0.
 - Done: Phase 39 per-segment acks + reactive fragmentation — dtn-tcpcl::v4 receiver acknowledges every accepted XFER_SEGMENT when the sender negotiated the segment-ack contact flag (cumulative received count + the segment's own flags); sender-side send_bundle_progressive waits for each segment's XFER_ACK and fails with SessionError::PartialTransfer (acked prefix) on a mid-transfer link failure, with TransferProgress::unacked_tail + send_bundle_resumed retransmitting only the unacknowledged bytes as a fresh transfer over a new session (RFC 9174 section 5.2.2); peer refusals surface as SessionError::Refused; loopback tests incl. a simulated mid-transfer link drop and the resumed-tail transfer. Workspace 0.38.0.
-- Next: TCPCLv4 session/transfer extension items (RFC 9174 sections 4.8 and 5.2.5), per the tcpclv4.md honest-scope note.
+- Done: Phase 40 TCPCLv4 extension items — dtn-tcpcl::v4 ExtensionItem SEB codec (flags octet + SDNV type + SDNV length + data, END-OF-EXTENSIONS on the last chain item, reserved-bit rejection), session extensions in the contact header before SESS_INIT (with_session_extensions / peer_session_extensions, flushed with the SESS_INIT so the parse never blocks), transfer extensions appended to the final END XFER_SEGMENT (send_bundle_with_extensions / last_transfer_extensions), critical-item refusal (SESS_REFUSE for sessions, XFER_REFUSE with XFER_REFUSE_UNKNOWN for transfers, SessionError::UnsupportedExtension) and the named XFER_REFUSE reason codes; empty chains keep the Phase 39 wire format byte-identical. Workspace 0.39.0.
+- Next: well-known-port TLS discovery and an automated certificate issuance flow (RFC 9174 sections 4.4.1/4.4.5), per the tcpclv4.md honest-scope note.
 
