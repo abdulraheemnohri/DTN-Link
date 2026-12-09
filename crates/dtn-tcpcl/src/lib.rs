@@ -9,13 +9,21 @@
 //!   transfers and session termination (Phase 7).
 //! * TLS session security for TCPCLv4 (the `v4_tls` module, cargo
 //!   feature `tls`): RFC 9174 section 4.4 TLS channel + TOFU-style
-//!   certificate pinning (Phase 29).
+//!   certificate pinning (Phase 29), well-known-port TLS discovery +
+//!   TOFU dial-side pin learning (Phase 41).
+//!
+//! * Automated certificate issuance (the `v4_tls_ca` module, cargo
+//!   feature `tls`): a local CA + end-entity node certificate created
+//!   once and reused (RFC 9174 sections 4.4.2 + 4.4.5, Phase 41).
 
 pub mod sdnv;
 pub mod v4;
 
 #[cfg(feature = "tls")]
 pub mod v4_tls;
+
+#[cfg(feature = "tls")]
+pub mod v4_tls_ca;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

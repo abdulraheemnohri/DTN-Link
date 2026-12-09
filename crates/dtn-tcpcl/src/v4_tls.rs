@@ -38,7 +38,7 @@
 //! connection; the daemon/CLI wiring lives in dtn-daemon (Phases
 //! 30/31).
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
@@ -429,6 +429,293 @@ impl ClientCertVerifier for PinnedClientVerifier {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Phase 41: well-known-port TLS discovery (RFC 9174 sections 4.4 + 8.1)
+// ---------------------------------------------------------------------------
+
+/// The well-known TCPCL port (RFC 9174 section 8.1). A TCPCL entity
+/// that serves TLS on the well-known port announces "TLS expected
+/// here" (sections 4.4 + 7.4: a fixed TLS-capable port defeats
+/// transport-security stripping because a plaintext peer never
+/// completes a TLS handshake).
+pub const WELL_KNOWN_PORT: u16 = 4556;
+
+/// True when `port` is the well-known TCPCL port, i.e. a dialing
+/// entity SHOULD speak TLS first (RFC 9174 section 4.4).
+pub fn is_tls_well_known_port(port: u16) -> bool {
+    port == WELL_KNOWN_PORT
+}
+
+/// The TLS record content type for the handshake (RFC 8446 section
+/// 5.1) — the first octet a TLS client puts on the wire.
+pub const TLS_CONTENT_TYPE_HANDSHAKE: u8 = 0x16;
+
+/// One-octet TLS detection used by the accept-side discovery helper:
+/// a TLS ClientHello begins with 0x16.
+pub fn looks_like_tls(first_octet: u8) -> bool {
+    first_octet == TLS_CONTENT_TYPE_HANDSHAKE
+}
+
+/// TOFU (trust-on-first-use) dial-side setup (Phase 41): complete the
+/// TLS handshake accepting ANY server certificate (TLS-level
+/// signatures stay fully verified by rustls) and report the peer's
+/// leaf-certificate pin (TofuUpgrade::peer_pin) so the second contact
+/// can be pinned with TlsClientSetup::from_pin — the same fingerprint
+/// an operator records out of band via dtn_daemon::tls_pin_from_spec.
+pub struct TofuClientSetup {
+    config: Arc<ClientConfig>,
+    server_name: String,
+    learned: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+}
+
+/// A completed TOFU upgrade: the usable client stream plus the pin of
+/// the certificate the server presented.
+pub struct TofuUpgrade {
+    pub stream: TlsClientStream,
+    pub peer_pin: [u8; 32],
+}
+
+impl TofuClientSetup {
+    /// Build a learning (any-certificate) client setup for
+    /// `server_name` (used in the TLS SNI extension).
+    pub fn new(server_name: &str) -> Result<Self, TlsError> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let learned = Arc::new(std::sync::Mutex::new(None));
+        let verifier = Arc::new(LearningVerifier {
+            learned: learned.clone(),
+            provider: provider.clone(),
+        });
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        Ok(TofuClientSetup {
+            config: Arc::new(config),
+            server_name: server_name.to_string(),
+            learned,
+        })
+    }
+
+    /// Upgrade an outgoing TCP stream, learning the server pin.
+    pub fn upgrade(&self, stream: TcpStream) -> Result<TofuUpgrade, TlsError> {
+        let name = ServerName::try_from(self.server_name.clone())
+            .map_err(|_| TlsError::Config("invalid server name"))?;
+        let conn = ClientConnection::new(self.config.clone(), name)?;
+        let mut tls = StreamOwned::new(conn, stream);
+        complete_handshake(&mut tls.conn, &mut tls.sock)?;
+        let learned = self.learned.lock().unwrap();
+        let pin = (*learned).ok_or(TlsError::Config(
+            "TLS handshake completed without a server certificate",
+        ))?;
+        Ok(TofuUpgrade {
+            stream: tls,
+            peer_pin: pin,
+        })
+    }
+}
+
+/// A `ServerCertVerifier` that accepts any certificate but records its
+/// leaf pin (TOFU learning); TLS signature verification is delegated
+/// to the rustls provider like the pinned verifier.
+#[derive(Debug)]
+struct LearningVerifier {
+    learned: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for LearningVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        let digest: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
+        *self.learned.lock().unwrap() = Some(digest);
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// What the dial-side discovery found: a plaintext stream or a TLS
+/// stream. Both implement Read + Write, so either plugs into
+/// crate::v4::Session::new and the daemon exchange loop unchanged.
+pub enum DiscoveredStream {
+    Plain(TcpStream),
+    Tls(TlsClientStream),
+}
+
+impl Read for DiscoveredStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            DiscoveredStream::Plain(s) => s.read(buf),
+            DiscoveredStream::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for DiscoveredStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            DiscoveredStream::Plain(s) => s.write(buf),
+            DiscoveredStream::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            DiscoveredStream::Plain(s) => s.flush(),
+            DiscoveredStream::Tls(s) => s.flush(),
+        }
+    }
+}
+
+/// How to secure a discovered dial.
+pub enum DialSecurity {
+    /// Plaintext contact (no TLS).
+    Plain,
+    /// TLS with a pinned certificate (strict; the Phase 29 setup).
+    Pinned(TlsClientSetup),
+    /// TLS with TOFU pin learning (first contact; pin the learned
+    /// certificate from the second contact on).
+    Tofu,
+}
+
+/// The result of a discovered dial.
+pub struct DiscoveredDial {
+    pub stream: DiscoveredStream,
+    /// The learned leaf pin (DialSecurity::Tofu only).
+    pub peer_pin: Option<[u8; 32]>,
+}
+
+/// Dial-side well-known-port discovery (Phase 41): connect and secure
+/// the stream according to `security`. A caller discovering peers by
+/// address can select Pinned automatically when
+/// `is_tls_well_known_port(port)` and a pin is known, Tofu on the
+/// first contact, and Plain for non-TLS ports.
+pub fn dial_discovered(
+    host: &str,
+    port: u16,
+    security: DialSecurity,
+) -> Result<DiscoveredDial, TlsError> {
+    let stream = TcpStream::connect((host, port)).map_err(TlsError::Io)?;
+    match security {
+        DialSecurity::Plain => Ok(DiscoveredDial {
+            stream: DiscoveredStream::Plain(stream),
+            peer_pin: None,
+        }),
+        DialSecurity::Pinned(setup) => {
+            let tls = setup.upgrade(stream)?;
+            Ok(DiscoveredDial {
+                stream: DiscoveredStream::Tls(tls),
+                peer_pin: None,
+            })
+        }
+        DialSecurity::Tofu => {
+            let up = TofuClientSetup::new(host)?.upgrade(stream)?;
+            Ok(DiscoveredDial {
+                stream: DiscoveredStream::Tls(up.stream),
+                peer_pin: Some(up.peer_pin),
+            })
+        }
+    }
+}
+
+/// What the accept-side discovery found on an incoming connection.
+pub enum DetectedAccept {
+    /// The peer spoke plaintext (first octet was not a TLS
+    /// handshake record).
+    Plain(TcpStream),
+    /// The peer spoke TLS first (handshake completed).
+    Tls(TlsServerStream),
+}
+
+impl Read for DetectedAccept {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            DetectedAccept::Plain(s) => s.read(buf),
+            DetectedAccept::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for DetectedAccept {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            DetectedAccept::Plain(s) => s.write(buf),
+            DetectedAccept::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            DetectedAccept::Plain(s) => s.flush(),
+            DetectedAccept::Tls(s) => s.flush(),
+        }
+    }
+}
+
+/// Accept-side TLS discovery (Phase 41): serve plaintext and TLS
+/// peers on the same port by peeking the first octet — 0x16 means the
+/// peer began a TLS ClientHello (RFC 9174 section 4.4 puts TLS before
+/// the contact header, so a TLS client's first octet always arrives
+/// before any TCPCL byte). Blocks until the peer sends its first
+/// octet; a peer that closes silently fails the accept.
+pub fn accept_detected(
+    stream: TcpStream,
+    tls: &TlsServerSetup,
+) -> Result<DetectedAccept, TlsError> {
+    let mut probe = [0u8; 1];
+    let n = stream.peek(&mut probe).map_err(TlsError::Io)?;
+    if n == 0 {
+        return Err(TlsError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "peer closed before speaking",
+        )));
+    }
+    if looks_like_tls(probe[0]) {
+        Ok(DetectedAccept::Tls(tls.upgrade(stream)?))
+    } else {
+        Ok(DetectedAccept::Plain(stream))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,5 +981,187 @@ mod tests {
                 "client auth requested but no client pins were given"
             ))
         ));
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use crate::v4::{Event, Session};
+
+    /// Fresh self-signed certificate for "localhost" (test-only).
+    fn test_cert() -> (String, String) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    /// A connected loopback TCP socket pair.
+    fn channel() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn well_known_port_is_4556() {
+        assert!(is_tls_well_known_port(4556));
+        assert!(!is_tls_well_known_port(4557));
+        assert!(!is_tls_well_known_port(0));
+        assert_eq!(WELL_KNOWN_PORT, 4556);
+    }
+
+    #[test]
+    fn first_octet_detection() {
+        assert!(looks_like_tls(0x16));
+        assert!(!looks_like_tls(0x00));
+        assert!(!looks_like_tls(0x64));
+    }
+
+    #[test]
+    fn tofu_upgrade_learns_the_server_pin() {
+        let (cert_pem, key_pem) = test_cert();
+        let server_setup = TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap();
+        let (c_sock, s_sock) = channel();
+        let server_thread = std::thread::spawn(move || {
+            let tls = server_setup.upgrade(s_sock).unwrap();
+            let mut passive = Session::new(tls, "dtn://node-b", 30);
+            passive.handshake(false).unwrap();
+            loop {
+                match passive.pump().unwrap() {
+                    Some(Event::Bundle(b)) => break b,
+                    Some(Event::Terminated { .. }) | None => panic!("server ended early"),
+                    _ => continue,
+                }
+            }
+        });
+
+        let tofu = TofuClientSetup::new("localhost").unwrap();
+        let up = tofu.upgrade(c_sock).unwrap();
+        assert_eq!(up.peer_pin, cert_pin(&cert_pem).unwrap());
+
+        let mut active = Session::new(up.stream, "dtn://node-a", 30);
+        active.handshake(true).unwrap();
+        active.send_bundle(b"tofu first contact").unwrap();
+        assert_eq!(
+            server_thread.join().unwrap(),
+            b"tofu first contact".to_vec()
+        );
+    }
+
+    #[test]
+    fn learned_pin_pins_the_second_contact() {
+        let (cert_pem, key_pem) = test_cert();
+        let server_setup = TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap();
+        let learned_pin = cert_pin(&cert_pem).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_thread = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let tls = server_setup.upgrade(stream).unwrap();
+            let mut passive = Session::new(tls, "dtn://node-b", 30);
+            passive.handshake(false).unwrap();
+            loop {
+                match passive.pump().unwrap() {
+                    Some(Event::Bundle(b)) => break b,
+                    Some(Event::Terminated { .. }) | None => panic!("server ended early"),
+                    _ => continue,
+                }
+            }
+        });
+
+        // Second contact: the pin learned on the first one, dialed
+        // through the discovery path.
+        let dial = dial_discovered(
+            "127.0.0.1",
+            addr.port(),
+            DialSecurity::Pinned(TlsClientSetup::from_pin(learned_pin, "localhost").unwrap()),
+        )
+        .unwrap();
+        assert!(dial.peer_pin.is_none());
+        let mut active = Session::new(dial.stream, "dtn://node-a", 30);
+        active.handshake(true).unwrap();
+        active.send_bundle(b"pinned second contact").unwrap();
+        assert_eq!(
+            server_thread.join().unwrap(),
+            b"pinned second contact".to_vec()
+        );
+    }
+
+    #[test]
+    fn accept_detected_splits_plain_and_tls_peers() {
+        let (cert_pem, key_pem) = test_cert();
+        let server_setup = TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_thread = std::thread::spawn(move || {
+            // The plain peer speaks first.
+            let (plain, _) = listener.accept().unwrap();
+            match accept_detected(plain, &server_setup).unwrap() {
+                DetectedAccept::Plain(mut s) => {
+                    s.write_all(b"ok-plain").unwrap();
+                }
+                _ => panic!("expected a plain accept"),
+            }
+            // The TLS peer speaks TLS first.
+            let (tls_sock, _) = listener.accept().unwrap();
+            match accept_detected(tls_sock, &server_setup).unwrap() {
+                DetectedAccept::Tls(tls) => {
+                    let mut passive = Session::new(tls, "dtn://node-b", 30);
+                    passive.handshake(false).unwrap();
+                    loop {
+                        match passive.pump().unwrap() {
+                            Some(Event::Bundle(b)) => break b,
+                            Some(Event::Terminated { .. }) | None => panic!("ended early"),
+                            _ => continue,
+                        }
+                    }
+                }
+                _ => panic!("expected a TLS accept"),
+            }
+        });
+
+        // Plain client: first octet is a TCPCL-lite length byte.
+        let mut p = TcpStream::connect(addr).unwrap();
+        p.write_all(&[0x64]).unwrap();
+        let mut buf = [0u8; 8];
+        p.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ok-plain");
+
+        // TLS client: TLS first, then the TCPCLv4 session.
+        let t = TcpStream::connect(addr).unwrap();
+        let client_setup = TlsClientSetup::pinned(&cert_pem, "localhost").unwrap();
+        let tls = client_setup.upgrade(t).unwrap();
+        let mut active = Session::new(tls, "dtn://node-a", 30);
+        active.handshake(true).unwrap();
+        active.send_bundle(b"over the detected tls").unwrap();
+        assert_eq!(
+            server_thread.join().unwrap(),
+            b"over the detected tls".to_vec()
+        );
+    }
+
+    #[test]
+    fn accept_detected_fails_when_the_peer_stays_silent() {
+        let (cert_pem, key_pem) = test_cert();
+        let server_setup = TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_thread = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            matches!(
+                accept_detected(stream, &server_setup),
+                Err(TlsError::Io(_))
+            )
+        });
+        // The client connects and closes without speaking.
+        drop(TcpStream::connect(addr).unwrap());
+        assert!(server_thread.join().unwrap());
     }
 }
