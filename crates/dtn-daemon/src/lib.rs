@@ -47,6 +47,14 @@
 //! client_key_pem) to such servers. A missing or unpinned client
 //! certificate fails the handshake closed.
 //!
+//! Well-known-port TLS discovery + automated certificate issuance
+//! (Phase 41): the CLI daemon accepts --tls-auto <dir>, which creates
+//! a local CA and the node certificate on first start (RFC 9174
+//! sections 4.4.2 + 4.4.5, the strict single-CA flow of 4.4.5) and
+//! serves TLS with it; the discovery helpers
+//! (dtn_tcpcl::v4_tls::{dial_discovered, accept_detected},
+//! WELL_KNOWN_PORT) live in dtn-tcpcl.
+//!
 //! Honest scope: hello-key TOFU learning is TCPCL-lite only; TLS
 //! contacts are authenticated at the transport level by the
 //! certificate pin and at the bundle level by BPSec. A rotation
@@ -590,6 +598,32 @@ fn tls_client_setup(
         )),
         (None, None) => TlsClientSetup::from_pin(pin, server_name),
     }
+}
+
+/// Phase 41: automated certificate issuance (RFC 9174 sections 4.4.2
+/// + 4.4.5) — load-or-create a local CA and this node's end-entity
+/// certificate in `dir` (see dtn_tcpcl::v4_tls_ca::AutoCertStore) and
+/// return the accept-side PEM configuration built from it. Peers pin
+/// the issued leaf exactly like an operator-supplied certificate.
+#[cfg(feature = "tls")]
+pub fn tls_auto_server_pem(dir: &std::path::Path) -> std::io::Result<TlsServerPem> {
+    let store = dtn_tcpcl::v4_tls_ca::AutoCertStore::open(dir).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("cannot open auto-cert store {}: {e}", dir.display()),
+        )
+    })?;
+    let issued = store.ensure_node_cert("node-1").map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("cannot issue the node certificate: {e}"),
+        )
+    })?;
+    Ok(TlsServerPem {
+        cert_chain_pem: issued.cert_chain_pem(),
+        key_pem: issued.key_pem,
+        client_pins: Vec::new(),
+    })
 }
 
 /// Phase 30: serve one accepted stream as a TLS-wrapped TCPCLv4
@@ -1948,3 +1982,79 @@ mod tls_tests {
         .is_ok());
     }
 }
+
+#[cfg(feature = "tls")]
+mod tls_auto_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "dtn-daemon-auto-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn auto_cert_pem_is_stable_and_serves_a_tls_contact() {
+        let dir = temp_dir("stable-contact");
+        let pem = tls_auto_server_pem(&dir).unwrap();
+        let pem2 = tls_auto_server_pem(&dir).unwrap();
+        // Second start reuses the issued certificate + key.
+        assert_eq!(pem.cert_chain_pem, pem2.cert_chain_pem);
+        assert_eq!(pem.key_pem, pem2.key_pem);
+        assert!(pem.client_pins.is_empty());
+
+        // The leaf pin for the dial side comes from the store.
+        let leaf_pin = {
+            let store = dtn_tcpcl::v4_tls_ca::AutoCertStore::open(&dir).unwrap();
+            let issued = store.ensure_node_cert("node-1").unwrap();
+            cert_pin(&issued.cert_pem).unwrap()
+        };
+
+        let server_setup =
+            Arc::new(TlsServerSetup::from_pem(&pem.cert_chain_pem, &pem.key_pem).unwrap());
+        let client_setup = TlsClientSetup::from_pin(leaf_pin, "localhost").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            let node = Arc::new(Mutex::new(
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            node.lock()
+                .unwrap()
+                .send(Eid::ipn(1, 0), b"auto cert reply".to_vec(), 3600)
+                .unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let tls = server_setup.upgrade(stream).unwrap();
+            exchange_v4_counted(&node, None, tls, false).unwrap()
+        });
+
+        let node_a = Arc::new(Mutex::new(
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"auto cert request".to_vec(), 3600)
+            .unwrap();
+        let stream = TcpStream::connect(addr).unwrap();
+        let tls = client_setup.upgrade(stream).unwrap();
+        let (peer, counts) = exchange_v4_counted(&node_a, None, tls, true).unwrap();
+        assert!(
+            peer.contains("ipn:2.0"),
+            "peer EID comes from the TCPCLv4 handshake"
+        );
+        assert_eq!(counts.sent, 1);
+        assert_eq!(counts.received, 1);
+
+        let (_, server_counts) = server.join().unwrap();
+        assert_eq!(server_counts.sent, 1);
+        assert_eq!(server_counts.received, 1);
+    }
+}
+

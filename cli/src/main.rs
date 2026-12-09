@@ -339,6 +339,21 @@ fn main() {
             let tls_key = args.iter().position(|a| a == "--tls-key").and_then(|i| args.get(i + 1));
             let tls_pin = args.iter().position(|a| a == "--tls-pin").and_then(|i| args.get(i + 1));
             let tls_name = args.iter().position(|a| a == "--tls-name").and_then(|i| args.get(i + 1));
+            // Phase 41: --tls-auto <dir> — automated certificate
+            // issuance (RFC 9174 sections 4.4.2 + 4.4.5): a local CA
+            // and this node's certificate are created on first start
+            // and reused afterwards; peers pin the issued leaf as
+            // usual. Mutually exclusive with --tls-cert/--tls-key.
+            let tls_auto = args
+                .iter()
+                .position(|a| a == "--tls-auto")
+                .and_then(|i| args.get(i + 1))
+                .cloned();
+            #[cfg(not(feature = "tls"))]
+            if tls_auto.is_some() {
+                eprintln!("error: --tls-auto requires the \"tls\" cargo feature");
+                std::process::exit(2);
+            }
             // Phase 31: mutual TLS. --tls-client-pin (repeatable) pins
             // the CLIENT certificates this daemon accepts (accept
             // side); --tls-client-cert + --tls-client-key present OUR
@@ -358,7 +373,29 @@ fn main() {
                 eprintln!("error: --tls-client-cert and --tls-client-key must be given together");
                 std::process::exit(2);
             }
-            let tls_server = match (tls_cert, tls_key) {
+            let tls_server = if let Some(dir) = tls_auto.as_deref() {
+                #[cfg(feature = "tls")]
+                {
+                    if tls_cert.is_some() || tls_key.is_some() {
+                        eprintln!(
+                            "error: --tls-auto and --tls-cert/--tls-key are mutually exclusive"
+                        );
+                        std::process::exit(2);
+                    }
+                    match dtn_daemon::tls_auto_server_pem(std::path::Path::new(dir)) {
+                        Ok(p) => Some(p),
+                        Err(e) => {
+                            eprintln!("error: TLS auto-certificate: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                #[cfg(not(feature = "tls"))]
+                {
+                    unreachable!("--tls-auto is rejected above without the tls feature")
+                }
+            } else {
+                match (tls_cert, tls_key) {
                 (Some(c), Some(k)) => {
                     let cert_chain_pem = std::fs::read_to_string(c).unwrap_or_else(|e| {
                         eprintln!("error: cannot read TLS cert {c}: {e}");
@@ -1172,7 +1209,7 @@ usage:
   dtn-link chat poll
   dtn-link chat list [alias|eid]
   dtn-link forward <dtn://peer> [strategy]
-  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem]]
+  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem] | --tls-auto dir]
   dtn-link verify <pubkey-hex>   (bundle bytes on stdin)
   dtn-link keyring wot add-root|list|introduce|record|untrust
   dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]
