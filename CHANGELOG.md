@@ -1,3 +1,44 @@
+## 0.40.0 (2026-12-09)
+
+Phase 41 — well-known-port TLS discovery (RFC 9174 sections 4.4 +
+8.1) and automated certificate issuance (RFC 9174 sections 4.4.2 +
+4.4.5), closing the last two open items of the TCPCLv4 honest-scope
+note.
+
+- dtn-tcpcl::v4_tls (feature "tls"): WELL_KNOWN_PORT (4556) +
+  is_tls_well_known_port; looks_like_tls detects a TLS ClientHello
+  first octet (0x16); TofuClientSetup completes the dial-side
+  handshake accepting the server certificate (TLS-level signatures
+  still fully verified by rustls) and reports the learned leaf pin
+  (TofuUpgrade.peer_pin) so later contacts can pin it with
+  TlsClientSetup::from_pin; dial_discovered(host, port,
+  Plain|Pinned|Tofu) yields a DiscoveredStream (Read + Write) that
+  drops into Session::new; accept_detected(stream, &setup) peeks
+  the first octet and serves TLS and plaintext peers on the same
+  port.
+- dtn-tcpcl::v4_tls_ca (feature "tls"): AutoCertStore::open(dir)
+  creates a local self-signed CA and the node's end-entity
+  certificate (CN = node name, DNS SAN, signed by the CA) on first
+  start, persisting ca-cert.pem / ca-key.pem / <node>-cert.pem /
+  <node>-key.pem with atomic writes and reusing them afterwards;
+  IssuedCert::cert_chain_pem() is a ready TlsServerSetup::from_pem
+  chain; peers pin the issued leaf exactly like an
+  operator-supplied certificate.
+- CLI/daemon: `dtn-link daemon --tls-auto <dir>` issues and serves
+  the auto-generated certificate on the accept side (cargo feature
+  "tls"; fails closed without it; mutually exclusive with
+  --tls-cert/--tls-key).
+- 13 new tests: TOFU pin learning, learned-pin second contact,
+  accept_detected plain/TLS split + silent-peer failure,
+  well-known-port + octet detection; CA create-once/reuse,
+  corrupted-CA regeneration, node certificate issued-once/reuse,
+  name sanitization, corrupted-key issuance failure, and a full
+  TCPCLv4 session over auto-issued certificates; the daemon
+  --tls-auto path issues a stable PEM pair and serves a full
+  counted TLS contact.
+- docs/tcpclv4.md honest-scope note updated (only revocation /
+  CA-distribution and the bundleEID otherName SAN form remain
+  open).
 ## 0.39.0 (2026-12-07)
 
 Phase 40 — TCPCLv4 session/transfer extension items (RFC 9174

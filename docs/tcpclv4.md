@@ -134,14 +134,46 @@ is a config error; a dial-side `--tls-client-cert` without
 `--tls-client-key` (or vice versa) aborts at startup; a missing or
 unpinned client certificate fails the TLS handshake on both sides.
 
+## Well-known-port discovery + automated certificate issuance (Phase 41)
+
+The last two open TCPCLv4 TLS items are implemented in
+`dtn-tcpcl::v4_tls` + `dtn-tcpcl::v4_tls_ca` (cargo feature `tls`):
+
+- Well-known-port TLS discovery (RFC 9174 sections 4.4 + 8.1):
+  `WELL_KNOWN_PORT` (4556) + `is_tls_well_known_port` tell a dialing
+  entity when TLS is expected; `dial_discovered(host, port,
+  DialSecurity::Plain|Pinned|Tofu)` connects and secures the stream,
+  yielding a `DiscoveredStream` (plain or TLS, Read + Write) that
+  drops into `Session::new`. `TofuClientSetup::new(name)
+  .upgrade(stream)` completes the handshake accepting the server
+  certificate (TLS signatures still fully verified) and reports its
+  `peer_pin` so the second contact can be pinned with
+  `TlsClientSetup::from_pin`. On the accept side,
+  `accept_detected(stream, &setup)` peeks the first octet (a TLS
+  ClientHello starts 0x16) and serves TLS and plaintext peers on the
+  same port.
+- Automated certificate issuance (RFC 9174 sections 4.4.2 + 4.4.5):
+  `AutoCertStore::open(dir)` creates a local CA (self-signed,
+  unconstrained) plus the node's end-entity certificate (CN = node
+  name, DNS SAN, signed by the CA) on first start, persisting
+  ca-cert.pem / ca-key.pem / <node>-cert.pem / <node>-key.pem with
+  atomic writes, and reuses them afterwards;
+  `IssuedCert::cert_chain_pem()` is a ready
+  `TlsServerSetup::from_pem` chain. The
+  `dtn-link daemon --tls-auto <dir>` flag wires this into the accept
+  side; peers pin the issued leaf exactly like an operator-supplied
+  certificate.
+
 ## Not implemented yet (honest scope)
 
-- Well-known-port TLS discovery (RFC 9174 section 4.4 says nodes
-  SHOULD listen on a TLS-capable port; operators choose the port)
-  and an automated CA / certificate issuance flow (operators pin
-  certificate fingerprints out of band, as with the keyring).
-- Well-known-port TLS discovery and automated certificate
-  issuance remain the only open items.
+- Certificate revocation and automated CA distribution: the CA key
+  lives next to the node certificate (single-node trust anchor,
+  matching the per-node TOFU keyring model); peers learn the leaf
+  pin out of band or via TofuClientSetup on the first contact.
+- RFC 9174 section 4.4.1's bundleEID otherName SAN form is not
+  emitted (rcgen has no otherName support); the node EID continues
+  to travel in the SESS_INIT and the certificate authenticates the
+  transport.
 
 ## Using the session driver
 
