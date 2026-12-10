@@ -354,6 +354,27 @@ fn main() {
                 eprintln!("error: --tls-auto requires the \"tls\" cargo feature");
                 std::process::exit(2);
             }
+            // Phase 42: --tls-pin-store <file> — persisted dial-side
+            // TOFU pin store. Peers listed on the well-known TCPCL
+            // port (4556) are dialed with TLS (RFC 9174 sections 4.4
+            // + 8.1); the first contact learns the peer certificate
+            // pin (TOFU) and every later contact is enforced against
+            // the stored pin, across restarts. Mutually exclusive
+            // with --tls-pin (an explicit pin always wins).
+            let tls_pin_store = args
+                .iter()
+                .position(|a| a == "--tls-pin-store")
+                .and_then(|i| args.get(i + 1))
+                .cloned();
+            #[cfg(not(feature = "tls"))]
+            if tls_pin_store.is_some() {
+                eprintln!("error: --tls-pin-store requires the \"tls\" cargo feature");
+                std::process::exit(2);
+            }
+            if tls_pin.is_some() && tls_pin_store.is_some() {
+                eprintln!("error: --tls-pin and --tls-pin-store are mutually exclusive");
+                std::process::exit(2);
+            }
             // Phase 31: mutual TLS. --tls-client-pin (repeatable) pins
             // the CLIENT certificates this daemon accepts (accept
             // side); --tls-client-cert + --tls-client-key present OUR
@@ -441,6 +462,7 @@ fn main() {
                 enforce_tofu,
                 tls_server,
                 tls_client,
+                tls_pin_store: tls_pin_store.map(std::path::PathBuf::from),
             };
             dtn_daemon::run(cfg).expect("daemon failed");
         }
@@ -1209,7 +1231,7 @@ usage:
   dtn-link chat poll
   dtn-link chat list [alias|eid]
   dtn-link forward <dtn://peer> [strategy]
-  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem] | --tls-auto dir]
+  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem] | --tls-auto dir | --tls-pin-store file]
   dtn-link verify <pubkey-hex>   (bundle bytes on stdin)
   dtn-link keyring wot add-root|list|introduce|record|untrust
   dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]
