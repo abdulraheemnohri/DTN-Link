@@ -55,6 +55,12 @@
 //! (dtn_tcpcl::v4_tls::{dial_discovered, accept_detected},
 //! WELL_KNOWN_PORT) live in dtn-tcpcl.
 //!
+//! Persisted dial-side TOFU pin store (Phase 42): --tls-pin-store
+//! <file> makes the daemon learn each well-known-port (4556) peer's
+//! TLS certificate pin on first contact (TOFU, via TofuClientSetup)
+//! and enforce the stored pin on every later contact, across
+//! restarts; peers on other ports stay plaintext.
+//!
 //! Honest scope: hello-key TOFU learning is TCPCL-lite only; TLS
 //! contacts are authenticated at the transport level by the
 //! certificate pin and at the bundle level by BPSec. A rotation
@@ -70,8 +76,15 @@ use dtn_routing::Strategy;
 use dtn_tcpcl::v4::{Event, Session, SessionError, TERM_OTHER};
 use dtn_tcpcl::{read_frame, write_end_of_batch, write_frame, FrameError};
 
+/// Phase 42: persisted dial-side TOFU pin store (learn + enforce peer
+/// TLS pins across restarts).
 #[cfg(feature = "tls")]
-use dtn_tcpcl::v4_tls::{cert_pin, TlsClientSetup, TlsServerSetup};
+pub mod pin_store;
+#[cfg(feature = "tls")]
+pub use pin_store::TofuPinStore;
+
+#[cfg(feature = "tls")]
+use dtn_tcpcl::v4_tls::{cert_pin, TofuClientSetup, TlsClientSetup, TlsServerSetup};
 
 /// Accept-side TLS setup, when the cargo feature "tls" is compiled
 /// in; an `Option<()>` stub keeps the daemon code feature-agnostic
@@ -85,6 +98,14 @@ type TlsServerOpt = Option<()>;
 type TlsClientOpt = Option<Arc<TlsClientSetup>>;
 #[cfg(not(feature = "tls"))]
 type TlsClientOpt = Option<()>;
+
+/// Phase 42: the persisted dial-side TOFU pin store, when configured;
+/// an `Option<()>` stub keeps the daemon code feature-agnostic
+/// otherwise.
+#[cfg(feature = "tls")]
+type PinStoreOpt = Option<Arc<Mutex<TofuPinStore>>>;
+#[cfg(not(feature = "tls"))]
+type PinStoreOpt = Option<()>;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -113,6 +134,13 @@ pub struct DaemonConfig {
     /// pinned peer certificate and the TLS server name. Requires
     /// the cargo feature "tls".
     pub tls_client: Option<TlsPeerPin>,
+    /// Phase 42: persisted dial-side TOFU pin store file. When set,
+    /// peers configured on the well-known TCPCL port (4556) are
+    /// dialed with TLS (RFC 9174 sections 4.4 + 8.1): a stored pin is
+    /// enforced, an unknown peer is learned (TOFU) and its pin is
+    /// persisted for every later contact, across restarts. Requires
+    /// the cargo feature "tls" (rejected at startup otherwise).
+    pub tls_pin_store: Option<PathBuf>,
 }
 
 /// Accept-side TLS configuration (RFC 9174 section 4.4): the PEM
@@ -716,6 +744,117 @@ fn tls_sync_one(
     }
 }
 
+/// Phase 42: split a "host:port" peer address. Returns None for
+/// anything that is not host:port with a numeric port.
+#[cfg(feature = "tls")]
+fn split_host_port(addr: &str) -> Option<(String, u16)> {
+    let (host, port) = addr.rsplit_once(':')?;
+    if host.is_empty() {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    Some((host.to_string(), port))
+}
+
+/// Phase 42: run one outgoing contact through the persisted TOFU pin
+/// store. The caller resolved `host` from `addr` with
+/// `split_host_port` and confirmed the well-known TCPCL port (4556,
+/// RFC 9174 section 8.1), so the peer is dialed with TLS per
+/// sections 4.4 + 8.1:
+///   * a stored pin is ENFORCED (`TlsClientSetup::from_pin` fails
+///     the handshake closed against any other certificate),
+///   * an unknown peer is learned with `TofuClientSetup` and the
+///     learned pin is persisted for every later contact.
+#[cfg(feature = "tls")]
+fn tls_pin_store_sync(
+    node: &Arc<Mutex<Node>>,
+    sec: Option<&SecurityCtx>,
+    stream: TcpStream,
+    addr: &str,
+    host: &str,
+    store: &Arc<Mutex<TofuPinStore>>,
+    log: &Option<Arc<Mutex<ContactLog>>>,
+) {
+    let known = store.lock().ok().and_then(|s| s.pin_for(host));
+    match known {
+        Some(pin) => match TlsClientSetup::from_pin(pin, host) {
+            Ok(setup) => tls_sync_one(node, sec, &setup, stream, addr, log),
+            Err(e) => {
+                eprintln!("[daemon] TLS pin setup for {addr} failed: {e}");
+                log_contact(
+                    log,
+                    addr,
+                    Direction::Outgoing,
+                    false,
+                    ContactCounts::default(),
+                    Kind::Peer,
+                );
+            }
+        },
+        None => {
+            // First contact: learn (TOFU), then persist the pin.
+            match TofuClientSetup::new(host).and_then(|t| t.upgrade(stream)) {
+                Ok(up) => {
+                    let learned = up.peer_pin;
+                    match store.lock() {
+                        Ok(mut s) => match s.learn(host, learned) {
+                            Ok(true) => println!(
+                                "[daemon] TOFU: learned TLS pin for {host} ({})",
+                                pin_store::pin_hex(&learned)
+                            ),
+                            Ok(false) => {}
+                            Err(e) => {
+                                eprintln!("[daemon] could not persist TLS pin for {host}: {e}")
+                            }
+                        },
+                        Err(_) => {
+                            eprintln!("[daemon] TLS pin store poisoned; pin not persisted")
+                        }
+                    }
+                    match exchange_v4_counted(node, sec, up.stream, true) {
+                        Ok((peer, counts)) => {
+                            println!(
+                                "[daemon] TLS sync with {peer}: sent={} received={}",
+                                counts.sent, counts.received
+                            );
+                            log_contact(
+                                log,
+                                &peer,
+                                Direction::Outgoing,
+                                true,
+                                counts,
+                                Kind::Peer,
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("[daemon] TLS sync failed: {e}");
+                            log_contact(
+                                log,
+                                addr,
+                                Direction::Outgoing,
+                                false,
+                                ContactCounts::default(),
+                                Kind::Peer,
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[daemon] TLS TOFU handshake with {addr} failed: {e}");
+                    log_contact(
+                        log,
+                        addr,
+                        Direction::Outgoing,
+                        false,
+                        ContactCounts::default(),
+                        Kind::Peer,
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn serve(
     node: Arc<Mutex<Node>>,
     sec: Option<Arc<SecurityCtx>>,
@@ -770,6 +909,7 @@ fn sync_peers(
     interval: Duration,
     log: Option<Arc<Mutex<ContactLog>>>,
     _tls_client: TlsClientOpt,
+    _pin_store: PinStoreOpt,
 ) {
     loop {
         for addr in &peers {
@@ -782,6 +922,15 @@ fn sync_peers(
                     if let Some(setup) = _tls_client.as_ref() {
                         tls_sync_one(&node, res, setup, stream, addr, &log);
                         continue;
+                    }
+                }
+                #[cfg(feature = "tls")]
+                if let Some(store) = _pin_store.as_ref() {
+                    if let Some((host, port)) = split_host_port(addr) {
+                        if dtn_tcpcl::v4_tls::is_tls_well_known_port(port) {
+                            tls_pin_store_sync(&node, res, stream, addr, &host, store, &log);
+                            continue;
+                        }
                     }
                 }
                 match exchange_counted(&node, res, &mut stream) {
@@ -908,6 +1057,19 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
         },
         None => None,
     };
+    #[cfg(feature = "tls")]
+    let tls_pin_store_opt: PinStoreOpt = match &cfg.tls_pin_store {
+        Some(path) => match TofuPinStore::open(path) {
+            Ok(s) => Some(Arc::new(Mutex::new(s))),
+            Err(e) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    format!("cannot open TLS pin store {}: {e}", path.display()),
+                ));
+            }
+        },
+        None => None,
+    };
     #[cfg(not(feature = "tls"))]
     let tls_server_opt: TlsServerOpt = {
         if cfg.tls_server.is_some() || cfg.tls_client.is_some() {
@@ -920,6 +1082,16 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
     };
     #[cfg(not(feature = "tls"))]
     let tls_client_opt: TlsClientOpt = None;
+    #[cfg(not(feature = "tls"))]
+    let tls_pin_store_opt: PinStoreOpt = {
+        if cfg.tls_pin_store.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "TLS pin store requested but this binary was built without the \"tls\" cargo feature",
+            ));
+        }
+        None
+    };
 
     let node = Arc::new(Mutex::new(node));
     let listener = TcpListener::bind(&cfg.listen)?;
@@ -950,8 +1122,9 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
         let interval = cfg.sync_interval;
         let sec = sec.clone();
         let log = contact_log.clone();
+        let pin_store = tls_pin_store_opt;
         std::thread::spawn(move || {
-            sync_peers(sync_node, sec, peers, interval, log, tls_client_opt)
+            sync_peers(sync_node, sec, peers, interval, log, tls_client_opt, pin_store)
         });
     }
 
@@ -2058,3 +2231,126 @@ mod tls_auto_tests {
     }
 }
 
+
+#[cfg(feature = "tls")]
+mod pin_store_tests {
+    use super::*;
+    use dtn_tcpcl::v4_tls::TofuClientSetup;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "dtn-daemon-pintests-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn split_host_port_and_well_known_port_policy() {
+        assert_eq!(
+            split_host_port("example.net:4556"),
+            Some(("example.net".to_string(), 4556))
+        );
+        assert_eq!(
+            split_host_port("127.0.0.1:8080"),
+            Some(("127.0.0.1".to_string(), 8080))
+        );
+        assert_eq!(split_host_port("noport"), None);
+        assert_eq!(split_host_port("host:notaport"), None);
+        assert_eq!(split_host_port(":4556"), None);
+        assert!(dtn_tcpcl::v4_tls::is_tls_well_known_port(4556));
+        assert!(!dtn_tcpcl::v4_tls::is_tls_well_known_port(8080));
+    }
+
+    /// The full Phase 42 flow against real TLS: the first contact
+    /// learns the peer pin (TOFU) into a persistent store, a fresh
+    /// store instance (a daemon restart) enforces the SAME pin on the
+    /// second contact, and a different certificate on the same host
+    /// (a MITM) fails the pinned handshake closed.
+    #[test]
+    fn tofu_pin_store_learns_enforces_and_fails_closed_on_mitm() {
+        let (cert_pem, key_pem) = test_cert();
+        let (other_pem, other_key) = test_cert();
+        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // Server: two sequential contacts with certificate A.
+        let server = std::thread::spawn(move || {
+            let node = Arc::new(Mutex::new(
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            for payload in [b"first contact".to_vec(), b"second contact".to_vec()] {
+                node.lock().unwrap().send(Eid::ipn(1, 0), payload, 3600).unwrap();
+                let (stream, _) = listener.accept().unwrap();
+                let tls = server_setup.upgrade(stream).unwrap();
+                exchange_v4_counted(&node, None, tls, false).unwrap();
+            }
+        });
+
+        let dir = temp_dir("learn-enforce");
+        let store_path = dir.join("tls-pins.txt");
+
+        let node_a = Arc::new(Mutex::new(
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"learn request".to_vec(), 3600)
+            .unwrap();
+
+        // First contact: learn the pin into the store.
+        {
+            let mut store = TofuPinStore::open(&store_path).unwrap();
+            assert!(store.is_empty(), "a fresh store knows nobody");
+            let stream = TcpStream::connect(addr).unwrap();
+            let up = TofuClientSetup::new("localhost").unwrap().upgrade(stream).unwrap();
+            let learned = up.peer_pin;
+            assert!(store.learn("localhost", learned).unwrap());
+            let (peer, counts) = exchange_v4_counted(&node_a, None, up.stream, true).unwrap();
+            assert!(peer.contains("ipn:2.0"));
+            assert_eq!(counts.received, 1);
+        }
+
+        // A fresh store instance (restart) has the pin persisted.
+        let mut store = TofuPinStore::open(&store_path).unwrap();
+        let pin = store.pin_for("localhost").expect("pin persisted across restart");
+        assert_eq!(store.len(), 1);
+
+        // Second contact: the stored pin is ENFORCED and succeeds
+        // against the same certificate.
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"enforced request".to_vec(), 3600)
+            .unwrap();
+        let stream = TcpStream::connect(addr).unwrap();
+        let tls = TlsClientSetup::from_pin(pin, "localhost").unwrap().upgrade(stream).unwrap();
+        let (_, counts) = exchange_v4_counted(&node_a, None, tls, true).unwrap();
+        assert_eq!(counts.received, 1);
+        server.join().unwrap();
+
+        // MITM: a DIFFERENT certificate on the same host fails the
+        // pinned handshake closed on both sides.
+        let mitm_setup = Arc::new(TlsServerSetup::from_pem(&other_pem, &other_key).unwrap());
+        let mitm_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mitm_addr = mitm_listener.local_addr().unwrap();
+        let mitm = std::thread::spawn(move || {
+            let (stream, _) = mitm_listener.accept().unwrap();
+            assert!(
+                mitm_setup.upgrade(stream).is_err(),
+                "the impostor server must fail the pinned client's handshake"
+            );
+        });
+        let stream = TcpStream::connect(mitm_addr).unwrap();
+        assert!(
+            TlsClientSetup::from_pin(pin, "localhost").unwrap().upgrade(stream).is_err(),
+            "the client must fail closed against a certificate it did not pin"
+        );
+        mitm.join().unwrap();
+    }
+}
