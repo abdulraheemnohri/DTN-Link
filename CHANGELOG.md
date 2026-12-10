@@ -1,3 +1,39 @@
+## 0.41.0 (2026-12-10)
+
+Phase 42 — persisted dial-side TOFU pin store: the daemon now LEARNS
+each well-known-port (4556) peer's TLS certificate pin on the first
+contact and ENFORCES the stored pin on every later contact, across
+restarts, closing the Phase 41 honest-scope item ("the learned pin
+lived only in the caller's hands").
+
+- dtn-daemon::pin_store (feature "tls"): TofuPinStore — a persisted,
+  host-keyed store of peer certificate pins (one `host pin-hex` line
+  per peer, `#` comments, malformed lines skipped on load), atomic
+  temporary-file + rename persistence (a crash never loses trust
+  data, like the Phase 41 AutoCertStore), learn/pin_for/remove/
+  entries and a 64-hex pin codec.
+- DaemonConfig::tls_pin_store + sync_peers dial policy
+  (split_host_port + tls_pin_store_sync): peers configured on the
+  well-known TCPCL port 4556 (RFC 9174 sections 4.4 + 8.1) are
+  dialed with TLS — a stored pin is enforced (TlsClientSetup::
+  from_pin fails the handshake closed against any other
+  certificate, so a MITM with a different certificate fails), an
+  unknown peer is learned via TofuClientSetup (Phase 41) and its
+  pin persisted for every later contact. Peers on any other port
+  stay plaintext, so existing non-TLS deployments are unaffected;
+  an explicit --tls-pin (Phase 30) always wins; the daemon fails
+  closed when a pin store is requested without the tls feature.
+- cli: `dtn-link daemon --tls-pin-store <file>` (mutually exclusive
+  with --tls-pin, rejected without the tls feature), usage text.
+- Tests: pin store persistence / no-op re-learn / remove /
+  malformed-line tolerance / hex round-trip; host:port +
+  well-known-port policy; and a full TLS loopback — first contact
+  learns the pin, a restarted store enforces the same pin on the
+  second contact, and a different certificate on the same host
+  (MITM) fails the pinned handshake closed on both sides.
+- Docs: README status + component table, docs/tcpclv4.md Phase 42
+  section, docs/architecture.md roadmap. Workspace 0.41.0.
+
 ## 0.40.0 (2026-12-09)
 
 Phase 41 — well-known-port TLS discovery (RFC 9174 sections 4.4 +
