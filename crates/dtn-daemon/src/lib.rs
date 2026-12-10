@@ -2235,7 +2235,15 @@ mod tls_auto_tests {
 #[cfg(feature = "tls")]
 mod pin_store_tests {
     use super::*;
-    use dtn_tcpcl::v4_tls::TofuClientSetup;
+    use dtn_tcpcl::v4_tls::{TofuClientSetup, cert_pin};
+
+    /// Fresh self-signed certificate for "localhost" (test-only).
+    fn test_cert() -> (String, String) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
