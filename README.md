@@ -8,7 +8,7 @@ without requiring a SIM card, cellular subscription or Wi-Fi router for every
 communication. It uses Bundle Protocol v7 (RFC 9171), store-carry-forward
 routing, modular physical transport adapters and optional internet gateways.
 
-## Status: Phases 1-41 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation, SDP4 deep-space TLE propagation, mobile background sync + push notifications on the android + ios shells, pass planning + link scheduling, per-segment TCPCLv4 XFER_ACKs + reactive fragmentation, TCPCLv4 session/transfer extension items (RFC 9174 sections 4.8 + 5.2.5), well-known-port TLS discovery + TOFU dial-side pin learning, automated local-CA certificate issuance (--tls-auto)
+## Status: Phases 1-42 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation, SDP4 deep-space TLE propagation, mobile background sync + push notifications on the android + ios shells, pass planning + link scheduling, per-segment TCPCLv4 XFER_ACKs + reactive fragmentation, TCPCLv4 session/transfer extension items (RFC 9174 sections 4.8 + 5.2.5), well-known-port TLS discovery + TOFU dial-side pin learning, automated local-CA certificate issuance (--tls-auto), persisted dial-side TOFU pin store (--tls-pin-store: learn + enforce peer TLS pins across restarts, well-known-port dial policy)
 
 | Component | Status |
 |---|---|
@@ -31,6 +31,7 @@ routing, modular physical transport adapters and optional internet gateways.
 | Mutual TLS: pinned client certificates (mandatory client auth accept side + presenting dial side, `--tls-client-pin/--tls-client-cert/--tls-client-key`, cargo feature "tls") | implemented + tested (crates/dtn-tcpcl::v4_tls, dtn-daemon) |
 | TCPCLv4 well-known-port TLS discovery (WELL_KNOWN_PORT, dial_discovered, TofuClientSetup pin learning, accept_detected dual-mode accept; RFC 9174 sections 4.4 + 8.1) | implemented + tested (crates/dtn-tcpcl::v4_tls) |
 | Automated local-CA certificate issuance (AutoCertStore, `dtn-link daemon --tls-auto <dir>`, RFC 9174 sections 4.4.2 + 4.4.5) | implemented + tested (crates/dtn-tcpcl::v4_tls_ca, dtn-daemon, cli) |
+| Persisted dial-side TOFU pin store (`dtn-link daemon --tls-pin-store <file>`: learn peer TLS pins on first contact, enforce them on every later contact across restarts; well-known-port 4556 dial policy) | implemented + tested (crates/dtn-daemon::pin_store) |
 | Modular transport adapters: framing codecs + generic stream exchange | implemented + tested (crates/dtn-transport) |
 | KISS framing for LoRa TNCs / serial radio modems | implemented + tested (crates/dtn-transport::kiss) |
 | Serial-port hardware glue (cargo feature "serial") | implemented, feature-gated |

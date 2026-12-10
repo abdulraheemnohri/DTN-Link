@@ -273,3 +273,38 @@ Honest scope: no extension type is registered or interpreted by
 DTN-Link itself (the IANA extension-type registries are empty); the
 machinery is the interoperable framing plus the critical-item refusal
 policy. A peer that never sends SEBs is fully compatible.
+
+## Persisted dial-side TOFU pin store (Phase 42)
+
+Phase 41 taught the dial side to LEARN a peer certificate pin
+(`TofuClientSetup`), but nothing persisted it. Phase 42 closes that
+half of TOFU in the daemon (`dtn-daemon::pin_store`):
+
+- `TofuPinStore::open(path)` loads (or creates) a line-based store:
+  one `host pin-hex` entry per line, `#` comments allowed, malformed
+  lines skipped on load (never fatal).
+- `learn(host, pin)` persists atomically (temporary file + rename,
+  like the Phase 41 AutoCertStore), so a crash never loses trust
+  data; `pin_for(host)` is the enforcement lookup;
+  `remove(host)` forgets.
+- Dial policy (`sync_peers` + `tls_pin_store_sync`): peers on the
+  well-known TCPCL port 4556 (RFC 9174 sections 4.4 + 8.1) are
+  dialed with TLS — a stored pin is ENFORCED
+  (`TlsClientSetup::from_pin` fails the handshake closed against any
+  other certificate, so a MITM with a different certificate fails),
+  an unknown peer is learned with `TofuClientSetup` and its pin is
+  persisted for every later contact, across restarts. Peers on any
+  other port stay plaintext, so existing non-TLS deployments are
+  unaffected. An explicit `--tls-pin` (Phase 30) always wins.
+
+The CLI wires it with:
+
+    dtn-link daemon --listen 0.0.0.0:4556 \
+      --peers gateway.example.net:4556 \
+      --tls-pin-store ~/.dtn-link/tls-pins.txt
+
+Honest scope: pins are keyed by the dial host (the peer EID is only
+known after the TCPCLv4 handshake, which already rides inside the
+TLS session); there is no revocation command yet — removing a pin is
+`TofuPinStore::remove` or deleting the store line. The store trusts
+the local disk exactly like the keyring does.
