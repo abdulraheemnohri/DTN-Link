@@ -27,8 +27,8 @@
 //!
 //! Honest scope: pins are keyed by the dial host (the peer EID is
 //! only known after the TCPCLv4 handshake, which already rides inside
-//! the TLS session); there is no revocation command yet — removing a
-//! pin is `TofuPinStore::remove` / deleting the line. The store
+//! the TLS session); Phase 43 adds the `dtn-link tls pins list` and
+//! `dtn-link tls pins remove` management commands over the same store. The store
 //! trusts the local disk exactly like the keyring does.
 
 use std::collections::BTreeMap;

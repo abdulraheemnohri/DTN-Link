@@ -635,13 +635,27 @@ fn tls_client_setup(
 /// the issued leaf exactly like an operator-supplied certificate.
 #[cfg(feature = "tls")]
 pub fn tls_auto_server_pem(dir: &std::path::Path) -> std::io::Result<TlsServerPem> {
+    tls_auto_server_pem_with_eid(dir, None)
+}
+
+/// Phase 43: like `tls_auto_server_pem`, but the issued node
+/// certificate also carries `eid` as a bundleEID otherName SAN (RFC
+/// 9174 section 4.4.1) next to the DNS SAN, binding the transport
+/// certificate to the node's bundle-layer identity. The certificate
+/// is cached per node name in the store, so the EID matters only on
+/// the first issue.
+#[cfg(feature = "tls")]
+pub fn tls_auto_server_pem_with_eid(
+    dir: &std::path::Path,
+    eid: Option<&str>,
+) -> std::io::Result<TlsServerPem> {
     let store = dtn_tcpcl::v4_tls_ca::AutoCertStore::open(dir).map_err(|e| {
         std::io::Error::new(
             std::io::ErrorKind::Other,
             format!("cannot open auto-cert store {}: {e}", dir.display()),
         )
     })?;
-    let issued = store.ensure_node_cert("node-1").map_err(|e| {
+    let issued = store.ensure_node_cert_eid("node-1", eid).map_err(|e| {
         std::io::Error::new(
             std::io::ErrorKind::Other,
             format!("cannot issue the node certificate: {e}"),

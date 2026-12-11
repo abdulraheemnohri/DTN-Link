@@ -8,7 +8,7 @@ without requiring a SIM card, cellular subscription or Wi-Fi router for every
 communication. It uses Bundle Protocol v7 (RFC 9171), store-carry-forward
 routing, modular physical transport adapters and optional internet gateways.
 
-## Status: Phases 1-42 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation, SDP4 deep-space TLE propagation, mobile background sync + push notifications on the android + ios shells, pass planning + link scheduling, per-segment TCPCLv4 XFER_ACKs + reactive fragmentation, TCPCLv4 session/transfer extension items (RFC 9174 sections 4.8 + 5.2.5), well-known-port TLS discovery + TOFU dial-side pin learning, automated local-CA certificate issuance (--tls-auto), persisted dial-side TOFU pin store (--tls-pin-store: learn + enforce peer TLS pins across restarts, well-known-port dial policy)
+## Status: Phases 1-43 (core, transports, security, adapters, gateways, diagnostics, federation, apps + attachments + read receipts, ffi, desktop + android + ios shells, TLE pass prediction, TCPCLv4 multi-segment transfers, TCPCLv4 TLS, TLS daemon/CLI wiring, mutual TLS client certificates, eccentric Kepler TLE propagation, automated TLE feed fetching, network-wide management plane, full SGP4 TLE propagation, SDP4 deep-space TLE propagation, mobile background sync + push notifications on the android + ios shells, pass planning + link scheduling, per-segment TCPCLv4 XFER_ACKs + reactive fragmentation, TCPCLv4 session/transfer extension items (RFC 9174 sections 4.8 + 5.2.5), well-known-port TLS discovery + TOFU dial-side pin learning, automated local-CA certificate issuance (--tls-auto), persisted dial-side TOFU pin store (--tls-pin-store: learn + enforce peer TLS pins across restarts, well-known-port dial policy, bundleEID otherName node certificates (RFC 9174 section 4.4.1), TLS pin management via dtn-link tls pins)
 
 | Component | Status |
 |---|---|
@@ -176,3 +176,5 @@ See [docs/architecture.md](docs/architecture.md),
 
 MIT
 
+| bundleEID otherName SAN certificates (RFC 9174 section 4.4.1: auto-issued node certificates bind the node EID, dependency-free DER codec, cargo feature "tls") | implemented + tested (crates/dtn-tcpcl::v4_tls_eid, dtn-daemon) |
+| TLS pin management (dtn-link tls pins list/remove, cargo feature "tls") | implemented (cli) |

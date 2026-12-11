@@ -305,6 +305,48 @@ The CLI wires it with:
 
 Honest scope: pins are keyed by the dial host (the peer EID is only
 known after the TCPCLv4 handshake, which already rides inside the
-TLS session); there is no revocation command yet — removing a pin is
-`TofuPinStore::remove` or deleting the store line. The store trusts
+TLS session); Phase 43 adds the `dtn-link tls pins list` and
+`dtn-link tls pins remove` management commands over the same store. The store trusts
 the local disk exactly like the keyring does.
+
+## bundleEID otherName certificates + TLS pin management (Phase 43)
+
+RFC 9174 section 4.4.1 defines how a TLS certificate binds a
+bundle-protocol EID: the EID URI travels in a subjectAltName
+GeneralName of the otherName form, typed by id-on-bundleEID
+(1.3.6.1.5.5.7.8.10) and valued as an IA5String. Phase 43 closes the
+last open TCPCLv4 item with a small, dependency-free codec:
+
+- `dtn-tcpcl::v4_tls_eid` (feature "tls"):
+  `san_extension_value(dns, eid)` encodes the GeneralNames SEQUENCE
+  (optional dNSName + the bundleEID otherName) that an issuer drops
+  into the subjectAltName extension value;
+  `bundle_eid_other_name(eid)` encodes the otherName GeneralName
+  itself; `san_from_cert_der` walks an X.509 certificate with a
+  hand-rolled DER TLV walker (no x509 parser dependency) and returns
+  the certificate's dNSName SANs and bundleEID SAN;
+  `bundle_eid_from_cert_pem` is the PEM convenience wrapper.
+- `dtn-tcpcl::v4_tls_ca::AutoCertStore::ensure_node_cert_eid` issues
+  the local-CA node certificate with the combined dNSName +
+  bundleEID otherName SAN (rcgen has no otherName SAN type, so the
+  whole GeneralNames value is supplied as a custom extension).
+  `ensure_node_cert` keeps the DNS-only form for compatibility.
+- `dtn_daemon::tls_auto_server_pem_with_eid(dir, eid)` binds the
+  daemon's node EID into the auto-issued certificate; the CLI
+  `--tls-auto` path reads the node EID and passes it, so a
+  certificate issued after `dtn-link init` carries the node's
+  bundle-layer identity. The certificate is cached per node name, so
+  the EID matters only on the first issue.
+
+The pin store gained its management commands:
+
+    dtn-link tls pins list [--pin-store file]
+    dtn-link tls pins remove <host> [--pin-store file]
+
+(default store: ~/.dtn-link/tls-pins.txt, the documented daemon
+example; fail-closed without the cargo feature "tls").
+
+Honest scope: the codec recovers the peer's bundleEID from its
+certificate, but nothing yet ENFORCES a match against the expected
+peer EID — that dial-side policy check is future work. Both features
+require the cargo feature "tls".

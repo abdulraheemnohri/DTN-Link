@@ -1,3 +1,32 @@
+## 0.42.0 (2026-12-11)
+
+Phase 43 — bundleEID otherName certificates (RFC 9174 section 4.4.1)
+and TLS pin management, closing the last open TCPCLv4 item.
+
+- dtn-tcpcl::v4_tls_eid (feature "tls"): a dependency-free DER codec
+  for the subjectAltName bundleEID otherName — san_extension_value
+  encodes the GeneralNames value (optional dNSName + otherName typed
+  by id-on-bundleEID 1.3.6.1.5.5.7.8.10, IA5String EID URI),
+  san_from_cert_der walks a certificate with a hand-rolled TLV
+  walker (no x509 parser dependency) and recovers the dNSName SANs
+  and the bundleEID; bundle_eid_from_cert_pem is the PEM wrapper.
+- dtn-tcpcl::v4_tls_ca: AutoCertStore::ensure_node_cert_eid issues
+  the local-CA node certificate with the combined dNSName +
+  bundleEID otherName SAN (rcgen has no otherName SAN type, so the
+  whole GeneralNames value rides as a custom extension);
+  ensure_node_cert keeps the DNS-only form for compatibility.
+- dtn-daemon: tls_auto_server_pem_with_eid(dir, eid) binds the
+  daemon's node EID into the auto-issued certificate.
+- cli: the daemon --tls-auto path reads the node EID and passes it;
+  new management commands `dtn-link tls pins list` / `remove`
+  over the Phase 42 TOFU pin store (default ~/.dtn-link/tls-pins.txt,
+  --pin-store to override, fail-closed without the tls feature).
+- Tests: six v4_tls_eid tests (rcgen-issued certificates decode to
+  the exact EID, EID-only SAN, no-SAN None, dNSName-only None,
+  malformed DER rejection, empty-SAN encode panic).
+- Docs: README status + component table, docs/tcpclv4.md Phase 43
+  section, docs/architecture.md roadmap. Workspace 0.42.0.
+
 ## 0.41.0 (2026-12-10)
 
 Phase 42 — persisted dial-side TOFU pin store: the daemon now LEARNS

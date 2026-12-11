@@ -26,15 +26,15 @@
 //! (a single-node trust anchor, matching the project's per-node
 //! TOFU keyring model); there is no revocation list and no automated
 //! CA distribution — peers learn the leaf pin out of band or via
-//! `v4_tls::TofuClientSetup`. RFC 9174 section 4.4.1's bundleEID
-//! otherName SAN form is not emitted (rcgen has no otherName
-//! support); the node EID travels in the TCPCL SESS_INIT as before,
-//! and the certificate authenticates the transport, not the EID.
+//! `v4_tls::TofuClientSetup`. Since Phase 43 the issued leaf can
+//! carry the node EID as a bundleEID otherName SAN (RFC 9174 section
+//! 4.4.1, `ensure_node_cert_eid` + `v4_tls_eid`); `ensure_node_cert`
+//! keeps issuing the DNS-only form for compatibility.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, CustomExtension, DnType, IsCa, KeyPair};
 
 /// The persisted PEM material of the local certificate authority.
 #[derive(Debug, Clone)]
@@ -104,6 +104,16 @@ impl AutoCertStore {
     /// (CN = `node`, DNS SAN = the sanitized node name, signed by
     /// the store CA) and reusing the persisted copy afterwards.
     pub fn ensure_node_cert(&self, node: &str) -> io::Result<IssuedCert> {
+        self.ensure_node_cert_eid(node, None)
+    }
+
+    /// Like `ensure_node_cert`, but the issued certificate also
+    /// carries `eid` as a bundleEID otherName SAN (RFC 9174 section
+    /// 4.4.1, encoded by `v4_tls_eid::san_extension_value`) next to
+    /// the DNS SAN. The certificate is cached per node name, so the
+    /// EID choice matters only on the FIRST issue — later calls with
+    /// a different EID return the persisted certificate unchanged.
+    pub fn ensure_node_cert_eid(&self, node: &str, eid: Option<&str>) -> io::Result<IssuedCert> {
         let base = sanitize_name(node);
         let cert_path = self.dir.join(format!("{base}-cert.pem"));
         let key_path = self.dir.join(format!("{base}-key.pem"));
@@ -121,7 +131,7 @@ impl AutoCertStore {
             }
         }
         let ca = self.ca()?;
-        let (cert_pem, key_pem) = issue_leaf(&ca, node, &base)?;
+        let (cert_pem, key_pem) = issue_leaf(&ca, node, &base, eid)?;
         atomic_write(&cert_path, cert_pem.as_bytes())?;
         atomic_write(&key_path, key_pem.as_bytes())?;
         Ok(IssuedCert {
@@ -153,16 +163,31 @@ fn generate_ca() -> io::Result<CaPems> {
 }
 
 /// Issue an end-entity certificate for `node` signed by the CA.
-fn issue_leaf(ca: &CaPems, node: &str, dns_name: &str) -> io::Result<(String, String)> {
+/// The subjectAltName extension carries the dNSName and, when `eid`
+/// is given, the bundleEID otherName form of RFC 9174 section 4.4.1
+/// (rcgen has no otherName SAN type, so the whole GeneralNames value
+/// is supplied as a custom extension by `v4_tls_eid`).
+fn issue_leaf(
+    ca: &CaPems,
+    node: &str,
+    dns_name: &str,
+    eid: Option<&str>,
+) -> io::Result<(String, String)> {
     let ca_key = KeyPair::from_pem(&ca.key_pem).map_err(rcgen_io)?;
     let issuer_params =
         CertificateParams::from_ca_cert_pem(&ca.cert_pem).map_err(rcgen_io)?;
     let issuer_cert = issuer_params.self_signed(&ca_key).map_err(rcgen_io)?;
     let leaf_key = KeyPair::generate().map_err(rcgen_io)?;
     let mut params =
-        CertificateParams::new(vec![dns_name.to_string()]).map_err(rcgen_io)?;
+        CertificateParams::new(Vec::<String>::new()).map_err(rcgen_io)?;
     params.is_ca = IsCa::ExplicitNoCa;
     params.distinguished_name.push(DnType::CommonName, node);
+    params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            &[2, 5, 29, 17],
+            crate::v4_tls_eid::san_extension_value(Some(dns_name), eid),
+        ));
     let cert = params
         .signed_by(&leaf_key, &issuer_cert, &ca_key)
         .map_err(rcgen_io)?;

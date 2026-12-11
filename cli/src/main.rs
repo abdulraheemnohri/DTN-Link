@@ -403,7 +403,17 @@ fn main() {
                         );
                         std::process::exit(2);
                     }
-                    match dtn_daemon::tls_auto_server_pem(std::path::Path::new(dir)) {
+                    // Phase 43: the auto-issued certificate carries the
+                    // node EID as a bundleEID otherName SAN (RFC 9174
+                    // section 4.4.1) when the node already exists.
+                    let node_eid: Option<String> =
+                        Node::open(1, &db_path(), strategy_from(strategy))
+                            .ok()
+                            .map(|n| n.eid().to_string());
+                    match dtn_daemon::tls_auto_server_pem_with_eid(
+                        std::path::Path::new(dir),
+                        node_eid.as_deref(),
+                    ) {
                         Ok(p) => Some(p),
                         Err(e) => {
                             eprintln!("error: TLS auto-certificate: {e}");
@@ -985,7 +995,7 @@ fn main() {
             };
             let Some(plan_file) = plan_file else {
                 eprintln!(
-                    "usage:\n  dtn-link federation show  <plan-file> [regions-file]\n  dtn-link federation route <plan-file> <regions-file> <eid>\n  dtn-link federation sweep <plan-file> <regions-file> [--insecure]"
+                    "usage:\n  dtn-link federation show  <plan-file> [regions-file]\n  dtn-link federation route <plan-file> <regions-file> <eid>\        Some("tls") => match args.get(1).map(String::as_str) {\n            Some("pins") => match args.get(2).map(String::as_str) {\n                Some("list") | Some("remove") => tls_pins_command(&args),\n                _ => tls_pins_usage(),\n            },\n            _ => tls_pins_usage(),\n        }\nn  dtn-link federation sweep <plan-file> <regions-file> [--insecure]"
                 );
                 std::process::exit(2);
             };
@@ -1212,7 +1222,7 @@ fn main() {
                 std::process::exit(2);
             }
         }
-                Some("version") => println!("dtn-link 0.32.0 (BPv7, TCPCLv4, BPSec, web-of-trust, gateways, TLE pass prediction, federation, diagnostics, app layer, attachments, receipts, FFI, network management plane)"),
+                Some("version") => println!("dtn-link 0.42.0 (BPv7, TCPCLv4, BPSec, TLS + TOFU pin store + bundleEID certificates, web-of-trust, gateways, TLE pass prediction, federation, diagnostics, app layer, attachments, receipts, FFI, network management plane)"),
         _ => {
             eprintln!(
                 "dtn-link — decentralized DTN communication
@@ -1232,7 +1242,7 @@ usage:
   dtn-link chat list [alias|eid]
   dtn-link forward <dtn://peer> [strategy]
   dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem] | --tls-auto dir | --tls-pin-store file]
-  dtn-link verify <pubkey-hex>   (bundle bytes on stdin)
+  dtn-link tls pins list [--pin-store file]\n  dtn-link tls pins remove <host> [--pin-store file]\n  dtn-link verify <pubkey-hex>   (bundle bytes on stdin)
   dtn-link keyring wot add-root|list|introduce|record|untrust
   dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]
   dtn-link tle plan <tle-file> <lat> <lon> <peer-addr:port> [min-elevation-deg] [hours]
@@ -1286,5 +1296,71 @@ fn parse_cli_eid(s: &str) -> Eid {
     } else {
         Eid::dtn(s.trim().trim_start_matches("dtn://").trim_end_matches('/'))
     }
+}\n
+/// Phase 43: usage text for the tls pins management command.
+fn tls_pins_usage() -> ! {
+    eprintln!(
+        "usage:\n  dtn-link tls pins list [--pin-store file]\n  dtn-link tls pins remove <host> [--pin-store file]"
+    );
+    std::process::exit(2);
 }
 
+/// Default location of the Phase 42/43 TOFU pin store (matches the
+/// documented daemon --tls-pin-store example).
+fn default_pin_store() -> PathBuf {
+    dtn_home().join("tls-pins.txt")
+}
+
+/// Phase 43: manage the persisted dial-side TOFU pin store that the
+/// daemon fills with --tls-pin-store. Requires the "tls" feature.
+#[cfg(feature = "tls")]
+fn tls_pins_command(args: &[String]) {
+    let action = args[2].as_str();
+    let store_path = args
+        .iter()
+        .position(|a| a == "--pin-store")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from)
+        .unwrap_or_else(default_pin_store);
+    let mut store = match dtn_daemon::TofuPinStore::open(&store_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot open pin store {}: {e}", store_path.display());
+            std::process::exit(1);
+        }
+    };
+    match action {
+        "list" => {
+            let entries = store.entries();
+            if entries.is_empty() {
+                println!("No learned TLS pins in {}.", store_path.display());
+            } else {
+                println!("TLS TOFU pins ({}):", entries.len());
+                for e in entries {
+                    println!("  {}  {}", e.host, dtn_daemon::pin_store::pin_hex(&e.pin));
+                }
+            }
+        }
+        "remove" => {
+            let Some(host) = args.get(3) else {
+                eprintln!("usage: dtn-link tls pins remove <host> [--pin-store file]");
+                std::process::exit(2);
+            };
+            match store.remove(host) {
+                Ok(true) => println!("Removed pin for {host}."),
+                Ok(false) => println!("No pin stored for {host}."),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => tls_pins_usage(),
+    }
+}
+
+#[cfg(not(feature = "tls"))]
+fn tls_pins_command(_args: &[String]) {
+    eprintln!("error: tls pins requires the \"tls\" cargo feature");
+    std::process::exit(2);
+}
