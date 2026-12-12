@@ -1,4 +1,4 @@
-# TCPCLv4 (RFC 9174) — session protocol
+successfully downloaded text file (SHA: 6b019dc5de578856bc99702c84c0ab3cb4e17cd3)# TCPCLv4 (RFC 9174) — session protocol
 
 DTN-Link implements the TCP convergence-layer protocol version 4 at the
 wire level in `crates/dtn-tcpcl/src/v4.rs`, with an SDNV codec in
@@ -348,5 +348,46 @@ example; fail-closed without the cargo feature "tls").
 
 Honest scope: the codec recovers the peer's bundleEID from its
 certificate, but nothing yet ENFORCES a match against the expected
-peer EID — that dial-side policy check is future work. Both features
+peer EID — the Phase 44 dial-side enforcement closes that gap (below). Both features
 require the cargo feature "tls".
+
+## Dial-side bundleEID SAN enforcement (Phase 44)
+
+Phase 43 recovered the peer's bundleEID from its certificate but
+nothing enforced it. Phase 44 closes that: the dial side can require
+the peer certificate to carry the expected EID as its bundleEID
+otherName SAN (RFC 9174 section 4.4.1), and the check runs inside the
+TLS upgrade itself — after the handshake completes, before the stream
+is handed back and before any TCPCL contact header is exchanged, so a
+peer presenting a different (or no) bundleEID never reaches the
+bundle layer:
+
+    let tls = TlsClientSetup::from_pin(pin, "gateway.example.net")?
+        .with_expected_eid(Some("dtn://gateway.example.net/".into()))
+        .upgrade(tcp_stream)?;
+
+A mismatch fails the upgrade with
+`TlsError::EidMismatch { expected, presented }` (presented is the
+certificate's bundleEID, None when it carries none). The TOFU dial
+side enforces the same way (`TofuClientSetup::with_expected_eid`), and
+`TofuUpgrade::peer_eid` reports the certificate's bundleEID so the
+caller can record it.
+
+The daemon wires this on both TLS dial paths:
+
+    dtn-link daemon --peers gateway.example.net:4556 \\
+      --tls-pin-store ~/.dtn-link/tls-pins.txt \\
+      --tls-expect-eid dtn://gateway.example.net/
+
+- an explicit `--tls-pin` dial enforces `TlsPeerPin::expected_eid`,
+- the pin-store dial path enforces the daemon-wide
+  `--tls-expect-eid` on both legs: the first-contact TOFU learn (a
+  wrong certificate is refused before any pin is persisted) and every
+  stored-pin contact afterwards; failed contacts land in the contact
+  log.
+
+Honest scope: the expectation is per daemon (one EID for all
+TLS-dialed peers), matching the single-gateway deployment the pin
+store documents; per-peer expectations are future work. Without
+`--tls-expect-eid` the dial side behaves exactly as before. Both
+features require the cargo feature "tls".

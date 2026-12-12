@@ -1,4 +1,33 @@
-## 0.42.0 (2026-12-11)
+## 0.43.0 (2026-12-12)
+
+Phase 44 — dial-side bundleEID SAN enforcement (RFC 9174 section
+4.4.1): a TLS peer's certificate must now match the expected peer
+EID before any TCPCL traffic flows.
+
+- dtn-tcpcl::v4_tls: TlsClientSetup::with_expected_eid and
+  TofuClientSetup::with_expected_eid enforce the certificate's
+  bundleEID otherName SAN inside `upgrade`, after the handshake
+  completes and before the stream is returned; a different or missing
+  SAN fails the upgrade closed with the new
+  TlsError::EidMismatch { expected, presented }. TofuUpgrade also
+  reports the certificate's bundleEID as `peer_eid`.
+- dtn-tcpcl: the Phase 43 v4_tls_eid codec is now declared as a
+  public module (it existed as a source file but was never reachable
+  from the crate root, so its code and tests never compiled).
+- dtn-daemon: DaemonConfig::tls_expect_eid and
+  TlsPeerPin::expected_eid wire the enforcement into both the
+  explicit --tls-pin dial path and the Phase 42 pin-store dial path
+  (TOFU learning included: a wrong certificate is refused before any
+  pin is persisted); the TOFU dial prints the learned certificate
+  bundleEID; fail-closed without the tls feature.
+- cli: `dtn-link daemon --tls-expect-eid <EID>` (rejected at startup
+  without the tls feature).
+- Tests: matching/mismatching/missing bundleEID SAN on the dial side,
+  TOFU peer_eid reporting + enforcement, and pin-store dial legs with
+  a matching and an impostor expected EID (pin store untouched, the
+  failed contact logged).
+
+successfully downloaded text file (SHA: 9bd5986ff8f6a2f10b36ae11afad432e4a74813f)## 0.42.0 (2026-12-11)
 
 Phase 43 — bundleEID otherName certificates (RFC 9174 section 4.4.1)
 and TLS pin management, closing the last open TCPCLv4 item.
