@@ -1,4 +1,4 @@
-//! dtn-tcpcl — convergence-layer transports for DTN-Link.
+successfully downloaded text file (SHA: 279e35bb79a87a33ba33060815ee93c1f7a856a5)//! dtn-tcpcl — convergence-layer transports for DTN-Link.
 //!
 //! Three transports live here:
 //!
@@ -15,6 +15,8 @@
 //! * Automated certificate issuance (the `v4_tls_ca` module, cargo
 //!   feature `tls`): a local CA + end-entity node certificate created
 //!   once and reused (RFC 9174 sections 4.4.2 + 4.4.5, Phase 41).
+//! * bundleEID otherName SAN codec + dial-side EID enforcement (the
+//!   `v4_tls_eid` module, RFC 9174 section 4.4.1, Phases 43-44).
 
 pub mod sdnv;
 pub mod v4;
@@ -24,6 +26,12 @@ pub mod v4_tls;
 
 #[cfg(feature = "tls")]
 pub mod v4_tls_ca;
+
+/// Phase 43/44: the bundleEID otherName SAN codec (RFC 9174 section
+/// 4.4.1) — encode, decode, and the dial-side EID matching used by
+/// v4_tls.
+#[cfg(feature = "tls")]
+pub mod v4_tls_eid;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

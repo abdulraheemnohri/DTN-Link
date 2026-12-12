@@ -1,4 +1,4 @@
-//! dtn-link CLI (Phases 1-8 + management + federation + app layer).
+successfully downloaded text file (SHA: d6b9ef23a19f5c7d4076f77d27e25c0a58961c1c)//! dtn-link CLI (Phases 1-8 + management + federation + app layer).
 use dtn_bpv7::{Bundle, Eid};
 use dtn_core::Node;
 use dtn_routing::Strategy;
@@ -375,6 +375,22 @@ fn main() {
                 eprintln!("error: --tls-pin and --tls-pin-store are mutually exclusive");
                 std::process::exit(2);
             }
+            // Phase 44: --tls-expect-eid <EID> — dial-side bundleEID
+            // enforcement (RFC 9174 section 4.4.1): every TLS-dialed
+            // peer certificate must carry this EID as its bundleEID
+            // otherName SAN, or the contact fails closed before any
+            // bundle crosses the wire. Works with both --tls-pin and
+            // --tls-pin-store dials.
+            let tls_expect_eid = args
+                .iter()
+                .position(|a| a == "--tls-expect-eid")
+                .and_then(|i| args.get(i + 1))
+                .cloned();
+            #[cfg(not(feature = "tls"))]
+            if tls_expect_eid.is_some() {
+                eprintln!("error: --tls-expect-eid requires the \"tls\" cargo feature");
+                std::process::exit(2);
+            }
             // Phase 31: mutual TLS. --tls-client-pin (repeatable) pins
             // the CLIENT certificates this daemon accepts (accept
             // side); --tls-client-cert + --tls-client-key present OUR
@@ -454,6 +470,7 @@ fn main() {
                     server_name: tls_name.map(String::from).unwrap_or_else(|| "localhost".into()),
                     client_cert_pem: tls_client_cert,
                     client_key_pem: tls_client_key,
+                    expected_eid: tls_expect_eid.clone(),
                 }),
                 None if tls_name.is_some() => {
                     eprintln!("error: --tls-name requires --tls-pin");
@@ -473,6 +490,7 @@ fn main() {
                 tls_server,
                 tls_client,
                 tls_pin_store: tls_pin_store.map(std::path::PathBuf::from),
+                tls_expect_eid,
             };
             dtn_daemon::run(cfg).expect("daemon failed");
         }
@@ -1241,7 +1259,7 @@ usage:
   dtn-link chat poll
   dtn-link chat list [alias|eid]
   dtn-link forward <dtn://peer> [strategy]
-  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem] | --tls-auto dir | --tls-pin-store file]
+  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem] | --tls-auto dir | --tls-pin-store file] [--tls-expect-eid eid]
   dtn-link tls pins list [--pin-store file]\n  dtn-link tls pins remove <host> [--pin-store file]\n  dtn-link verify <pubkey-hex>   (bundle bytes on stdin)
   dtn-link keyring wot add-root|list|introduce|record|untrust
   dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]

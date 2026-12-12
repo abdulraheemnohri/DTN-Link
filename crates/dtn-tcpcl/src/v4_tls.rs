@@ -1,4 +1,4 @@
-//! TLS session security for the RFC 9174 TCPCLv4 session
+successfully downloaded text file (SHA: baacd5e4e64d63fce8e942746b7893d02e93d3bb)//! TLS session security for the RFC 9174 TCPCLv4 session
 //! (RFC 9174 section 4.4) — Phase 29, behind the cargo feature `tls`.
 //!
 //! RFC 9174 section 4.4 requires that the TLS handshake completes
@@ -8,6 +8,9 @@
 //!
 //! * [`TlsServerSetup`] — loads a PEM certificate chain + private key
 //!   and upgrades an accepted TCP stream to a server-side TLS stream.
+//! * Phase 44: the dial side can require the peer certificate's
+//!   bundleEID otherName SAN (RFC 9174 section 4.4.1) to match the
+//!   expected peer EID (`with_expected_eid`, `TlsError::EidMismatch`).
 //! * [`TlsClientSetup`] — connects with a pinned certificate
 //!   fingerprint (SHA-256 of the peer's leaf DER, TOFU-style pinning
 //!   matching the project's keyring philosophy) and upgrades an
@@ -64,6 +67,14 @@ pub enum TlsError {
     Io(io::Error),
     Tls(Error),
     Config(&'static str),
+    /// Phase 44: dial-side bundleEID enforcement (RFC 9174 section
+    /// 4.4.1) — the peer certificate's bundleEID otherName SAN did
+    /// not match the expected peer EID (or the certificate carries
+    /// none at all).
+    EidMismatch {
+        expected: String,
+        presented: Option<String>,
+    },
 }
 
 impl std::fmt::Display for TlsError {
@@ -72,6 +83,13 @@ impl std::fmt::Display for TlsError {
             TlsError::Io(e) => write!(f, "io error: {e}"),
             TlsError::Tls(e) => write!(f, "tls error: {e}"),
             TlsError::Config(m) => write!(f, "tls config error: {m}"),
+            TlsError::EidMismatch { expected, presented } => {
+                write!(f, "peer certificate bundleEID mismatch: expected {expected}")?;
+                match presented {
+                    Some(e) => write!(f, ", certificate presents {e}"),
+                    None => write!(f, ", certificate carries no bundleEID SAN"),
+                }
+            }
         }
     }
 }
@@ -84,6 +102,39 @@ impl From<io::Error> for TlsError {
 impl From<Error> for TlsError {
     fn from(e: Error) -> Self {
         TlsError::Tls(e)
+    }
+}
+
+use crate::v4_tls_eid::san_from_cert_der;
+
+/// Phase 44: the bundleEID otherName SAN (RFC 9174 section 4.4.1) of
+/// the peer's leaf certificate as presented in the completed TLS
+/// handshake, if any.
+pub fn peer_bundle_eid<Side: SideData>(
+    conn: &rustls::ConnectionCommon<Side>,
+) -> Option<String> {
+    let der = conn.peer_certificates()?.first()?;
+    san_from_cert_der(der.as_ref())?.1
+}
+
+/// Phase 44: dial-side bundleEID enforcement — fail the upgrade
+/// closed when an expected EID was configured and the certificate's
+/// bundleEID SAN differs from it (or is absent).
+fn enforce_expected_eid<Side: SideData>(
+    conn: &rustls::ConnectionCommon<Side>,
+    expected: Option<&str>,
+) -> Result<(), TlsError> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let presented = peer_bundle_eid(conn);
+    if presented.as_deref() == Some(expected) {
+        Ok(())
+    } else {
+        Err(TlsError::EidMismatch {
+            expected: expected.to_string(),
+            presented,
+        })
     }
 }
 
@@ -165,6 +216,9 @@ impl TlsServerSetup {
 pub struct TlsClientSetup {
     config: Arc<ClientConfig>,
     server_name: String,
+    /// Phase 44: the EID the peer certificate's bundleEID otherName
+    /// SAN must carry (RFC 9174 section 4.4.1); None = no check.
+    expected_eid: Option<String>,
 }
 
 impl TlsClientSetup {
@@ -244,6 +298,7 @@ impl TlsClientSetup {
         Ok(TlsClientSetup {
             config: Arc::new(config),
             server_name: server_name.to_string(),
+            expected_eid: None,
         })
     }
 
@@ -254,7 +309,18 @@ impl TlsClientSetup {
         let conn = ClientConnection::new(self.config.clone(), name)?;
         let mut tls = StreamOwned::new(conn, stream);
         complete_handshake(&mut tls.conn, &mut tls.sock)?;
+        enforce_expected_eid(&tls.conn, self.expected_eid.as_deref())?;
         Ok(tls)
+    }
+
+    /// Phase 44: require the peer certificate to carry `eid` as its
+    /// bundleEID otherName SAN (RFC 9174 section 4.4.1). The check
+    /// runs inside `upgrade`, after the TLS handshake completes and
+    /// before the stream is handed back, so a peer presenting a
+    /// different (or no) bundleEID never reaches the bundle layer.
+    pub fn with_expected_eid(mut self, expected_eid: Option<String>) -> Self {
+        self.expected_eid = expected_eid;
+        self
     }
 }
 
@@ -467,6 +533,8 @@ pub struct TofuClientSetup {
     config: Arc<ClientConfig>,
     server_name: String,
     learned: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+    /// Phase 44: optional expected peer EID (bundleEID SAN check).
+    expected_eid: Option<String>,
 }
 
 /// A completed TOFU upgrade: the usable client stream plus the pin of
@@ -474,6 +542,9 @@ pub struct TofuClientSetup {
 pub struct TofuUpgrade {
     pub stream: TlsClientStream,
     pub peer_pin: [u8; 32],
+    /// Phase 44: the bundleEID otherName SAN (RFC 9174 section 4.4.1)
+    /// of the certificate the server presented, if any.
+    pub peer_eid: Option<String>,
 }
 
 impl TofuClientSetup {
@@ -495,7 +566,16 @@ impl TofuClientSetup {
             config: Arc::new(config),
             server_name: server_name.to_string(),
             learned,
+            expected_eid: None,
         })
+    }
+
+    /// Phase 44: require the learned server certificate to carry
+    /// `eid` as its bundleEID otherName SAN (RFC 9174 section 4.4.1);
+    /// a mismatch fails the upgrade closed.
+    pub fn with_expected_eid(mut self, expected_eid: Option<String>) -> Self {
+        self.expected_eid = expected_eid;
+        self
     }
 
     /// Upgrade an outgoing TCP stream, learning the server pin.
@@ -505,6 +585,8 @@ impl TofuClientSetup {
         let conn = ClientConnection::new(self.config.clone(), name)?;
         let mut tls = StreamOwned::new(conn, stream);
         complete_handshake(&mut tls.conn, &mut tls.sock)?;
+        let peer_eid = peer_bundle_eid(&tls.conn);
+        enforce_expected_eid(&tls.conn, self.expected_eid.as_deref())?;
         let learned = self.learned.lock().unwrap();
         let pin = (*learned).ok_or(TlsError::Config(
             "TLS handshake completed without a server certificate",
@@ -512,6 +594,7 @@ impl TofuClientSetup {
         Ok(TofuUpgrade {
             stream: tls,
             peer_pin: pin,
+            peer_eid,
         })
     }
 }
@@ -1163,5 +1246,134 @@ mod discovery_tests {
         // The client connects and closes without speaking.
         drop(TcpStream::connect(addr).unwrap());
         assert!(server_thread.join().unwrap());
+    }
+
+    // ---- Phase 44: dial-side bundleEID SAN enforcement ----
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static EID_DIRS: AtomicUsize = AtomicUsize::new(0);
+
+    fn eid_temp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "dtn-tcpcl-eid-{}-{}-{}",
+            tag,
+            std::process::id(),
+            EID_DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A server certificate issued by the local CA carrying `eid` as
+    /// its bundleEID otherName SAN (RFC 9174 section 4.4.1).
+    fn eid_cert(dir: &std::path::Path, eid: Option<&str>) -> (String, String) {
+        let store = crate::v4_tls_ca::AutoCertStore::open(dir).unwrap();
+        let issued = store.ensure_node_cert_eid("node-1", eid).unwrap();
+        (issued.cert_chain_pem(), issued.key_pem.clone())
+    }
+
+    #[test]
+    fn expected_eid_mismatch_fails_the_upgrade_closed() {
+        let dir = eid_temp_dir("mismatch");
+        let (cert_pem, key_pem) = eid_cert(&dir, Some("dtn://peer.example/"));
+        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
+        let setup2 = server_setup.clone();
+        let pin = cert_pin(&cert_pem).unwrap();
+
+        // The matching EID upgrades and completes a TCPCLv4 session.
+        let (c1, s1) = channel();
+        let server = std::thread::spawn(move || {
+            let tls = setup2.upgrade(s1).unwrap();
+            let mut passive = Session::new(tls, "dtn://node-b", 30);
+            passive.handshake(false).unwrap();
+            passive.send_sess_term(0, crate::v4::TERM_OTHER).unwrap();
+        });
+        let tls = TlsClientSetup::from_pin(pin, "localhost")
+            .unwrap()
+            .with_expected_eid(Some("dtn://peer.example/".into()))
+            .upgrade(c1)
+            .unwrap();
+        let mut active = Session::new(tls, "dtn://node-a", 30);
+        active.handshake(true).unwrap();
+        server.join().unwrap();
+
+        // A DIFFERENT expected EID fails the upgrade closed.
+        let setup3 = server_setup.clone();
+        let (c2, s2) = channel();
+        let server = std::thread::spawn(move || {
+            let _ = setup3.upgrade(s2);
+        });
+        let err = TlsClientSetup::from_pin(pin, "localhost")
+            .unwrap()
+            .with_expected_eid(Some("dtn://impostor.example/".into()))
+            .upgrade(c2)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("bundleEID mismatch"),
+            "unexpected error: {err}"
+        );
+        let _ = server.join();
+
+        // No bundleEID SAN at all also fails when an EID is expected.
+        let (plain_pem, plain_key) = test_cert();
+        let plain_setup = Arc::new(TlsServerSetup::from_pem(&plain_pem, &plain_key).unwrap());
+        let plain_pin = cert_pin(&plain_pem).unwrap();
+        let (c3, s3) = channel();
+        let server = std::thread::spawn(move || {
+            let _ = plain_setup.upgrade(s3);
+        });
+        assert!(TlsClientSetup::from_pin(plain_pin, "localhost")
+            .unwrap()
+            .with_expected_eid(Some("dtn://peer.example/".into()))
+            .upgrade(c3)
+            .is_err());
+        let _ = server.join();
+    }
+
+    #[test]
+    fn tofu_upgrade_reports_and_enforces_the_peer_bundle_eid() {
+        let dir = eid_temp_dir("tofu");
+        let (cert_pem, key_pem) = eid_cert(&dir, Some("dtn://peer.example/"));
+        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
+
+        // Learning (TOFU) surfaces the certificate's bundleEID.
+        let setup2 = server_setup.clone();
+        let (c1, s1) = channel();
+        let server = std::thread::spawn(move || {
+            let _ = setup2.upgrade(s1);
+        });
+        let up = TofuClientSetup::new("localhost").unwrap().upgrade(c1).unwrap();
+        assert_eq!(up.peer_eid.as_deref(), Some("dtn://peer.example/"));
+        server.join().unwrap();
+
+        // The matching expectation is accepted...
+        let setup3 = server_setup.clone();
+        let (c2, s2) = channel();
+        let server = std::thread::spawn(move || {
+            let _ = setup3.upgrade(s2);
+        });
+        let up = TofuClientSetup::new("localhost")
+            .unwrap()
+            .with_expected_eid(Some("dtn://peer.example/".into()))
+            .upgrade(c2)
+            .unwrap();
+        assert_eq!(up.peer_eid.as_deref(), Some("dtn://peer.example/"));
+        server.join().unwrap();
+
+        // ...and a different one fails the upgrade closed.
+        let setup4 = server_setup.clone();
+        let (c3, s3) = channel();
+        let server = std::thread::spawn(move || {
+            let _ = setup4.upgrade(s3);
+        });
+        let err = TofuClientSetup::new("localhost")
+            .unwrap()
+            .with_expected_eid(Some("dtn://impostor.example/".into()))
+            .upgrade(c3)
+            .unwrap_err();
+        assert!(err.to_string().contains("bundleEID mismatch"));
+        let _ = server.join();
     }
 }

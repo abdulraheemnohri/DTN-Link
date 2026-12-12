@@ -1,4 +1,4 @@
-//! dtn-daemon — a real TCP DTN node with optional BPSec security.
+successfully downloaded text file (SHA: 0bd26dab2da578b834edf3b85a3cadaa28b1b32b)//! dtn-daemon — a real TCP DTN node with optional BPSec security.
 //!
 //! Two contact protocols are supported:
 //!   * TCPCL-lite (`exchange`, Phase 4): length-prefixed frames.
@@ -141,6 +141,14 @@ pub struct DaemonConfig {
     /// persisted for every later contact, across restarts. Requires
     /// the cargo feature "tls" (rejected at startup otherwise).
     pub tls_pin_store: Option<PathBuf>,
+    /// Phase 44: expected peer EID for TLS dials (RFC 9174 section
+    /// 4.4.1). When set, every TLS-dialed peer certificate must carry
+    /// this EID as its bundleEID otherName SAN; a certificate with a
+    /// different or missing bundleEID fails the contact closed
+    /// before any TCPCL traffic flows. Applies to both the explicit
+    /// --tls-pin dial path and the Phase 42 pin-store dial path.
+    /// Requires the cargo feature "tls".
+    pub tls_expect_eid: Option<String>,
 }
 
 /// Accept-side TLS configuration (RFC 9174 section 4.4): the PEM
@@ -167,6 +175,10 @@ pub struct TlsPeerPin {
     /// servers with mandatory client authentication (mutual TLS).
     pub client_cert_pem: Option<String>,
     pub client_key_pem: Option<String>,
+    /// Phase 44: when set, the pinned peer certificate must carry
+    /// this EID as its bundleEID otherName SAN (RFC 9174 section
+    /// 4.4.1); a mismatch fails the contact closed.
+    pub expected_eid: Option<String>,
 }
 
 /// Per-node security context: trusted keys + signing identity.
@@ -616,15 +628,20 @@ fn tls_client_setup(
     server_name: &str,
     client_cert_pem: Option<&str>,
     client_key_pem: Option<&str>,
+    expected_eid: Option<&str>,
 ) -> Result<TlsClientSetup, dtn_tcpcl::v4_tls::TlsError> {
+    let expect = expected_eid.map(String::from);
     match (client_cert_pem, client_key_pem) {
-        (Some(cert), Some(key)) => {
-            TlsClientSetup::from_pin_with_client_cert(pin, server_name, cert, key)
-        }
+        (Some(cert), Some(key)) => TlsClientSetup::from_pin_with_client_cert(
+            pin, server_name, cert, key,
+        )
+        .map(|s| s.with_expected_eid(expect)),
         (Some(_), None) | (None, Some(_)) => Err(dtn_tcpcl::v4_tls::TlsError::Config(
             "client certificate requires both cert and key PEM",
         )),
-        (None, None) => TlsClientSetup::from_pin(pin, server_name),
+        (None, None) => {
+            TlsClientSetup::from_pin(pin, server_name).map(|s| s.with_expected_eid(expect))
+        }
     }
 }
 
@@ -788,10 +805,13 @@ fn tls_pin_store_sync(
     host: &str,
     store: &Arc<Mutex<TofuPinStore>>,
     log: &Option<Arc<Mutex<ContactLog>>>,
+    expect_eid: Option<&str>,
 ) {
     let known = store.lock().ok().and_then(|s| s.pin_for(host));
     match known {
-        Some(pin) => match TlsClientSetup::from_pin(pin, host) {
+        Some(pin) => match TlsClientSetup::from_pin(pin, host)
+            .map(|s| s.with_expected_eid(expect_eid.map(String::from)))
+        {
             Ok(setup) => tls_sync_one(node, sec, &setup, stream, addr, log),
             Err(e) => {
                 eprintln!("[daemon] TLS pin setup for {addr} failed: {e}");
@@ -807,9 +827,15 @@ fn tls_pin_store_sync(
         },
         None => {
             // First contact: learn (TOFU), then persist the pin.
-            match TofuClientSetup::new(host).and_then(|t| t.upgrade(stream)) {
+            match TofuClientSetup::new(host)
+                .map(|t| t.with_expected_eid(expect_eid.map(String::from)))
+                .and_then(|t| t.upgrade(stream))
+            {
                 Ok(up) => {
                     let learned = up.peer_pin;
+                    if let Some(eid) = &up.peer_eid {
+                        println!("[daemon] TOFU: peer certificate bundleEID: {eid}");
+                    }
                     match store.lock() {
                         Ok(mut s) => match s.learn(host, learned) {
                             Ok(true) => println!(
@@ -924,6 +950,7 @@ fn sync_peers(
     log: Option<Arc<Mutex<ContactLog>>>,
     _tls_client: TlsClientOpt,
     _pin_store: PinStoreOpt,
+    _expect_eid: Option<String>,
 ) {
     loop {
         for addr in &peers {
@@ -942,7 +969,16 @@ fn sync_peers(
                 if let Some(store) = _pin_store.as_ref() {
                     if let Some((host, port)) = split_host_port(addr) {
                         if dtn_tcpcl::v4_tls::is_tls_well_known_port(port) {
-                            tls_pin_store_sync(&node, res, stream, addr, &host, store, &log);
+                            tls_pin_store_sync(
+                                &node,
+                                res,
+                                stream,
+                                addr,
+                                &host,
+                                store,
+                                &log,
+                                _expect_eid.as_deref(),
+                            );
                             continue;
                         }
                     }
@@ -1053,6 +1089,7 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
                 &pin.server_name,
                 pin.client_cert_pem.as_deref(),
                 pin.client_key_pem.as_deref(),
+                pin.expected_eid.as_deref(),
             ) {
                 Ok(s) => Some(Arc::new(s)),
                 Err(e) => {
@@ -1106,6 +1143,13 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
         }
         None
     };
+    #[cfg(not(feature = "tls"))]
+    if cfg.tls_expect_eid.is_some() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "TLS EID enforcement requested but this binary was built without the \"tls\" cargo feature",
+        ));
+    }
 
     let node = Arc::new(Mutex::new(node));
     let listener = TcpListener::bind(&cfg.listen)?;
@@ -1137,8 +1181,18 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
         let sec = sec.clone();
         let log = contact_log.clone();
         let pin_store = tls_pin_store_opt;
+        let expect_eid = cfg.tls_expect_eid.clone();
         std::thread::spawn(move || {
-            sync_peers(sync_node, sec, peers, interval, log, tls_client_opt, pin_store)
+            sync_peers(
+                sync_node,
+                sec,
+                peers,
+                interval,
+                log,
+                tls_client_opt,
+                pin_store,
+                expect_eid,
+            )
         });
     }
 
@@ -2155,7 +2209,8 @@ mod tls_tests {
             cert_pin(&server_pem).unwrap(),
             "localhost",
             None,
-            Some(client_key.as_str())
+            Some(client_key.as_str()),
+            None
         )
         .is_err());
         // both present builds a working setup
@@ -2164,7 +2219,8 @@ mod tls_tests {
             cert_pin(&server_pem).unwrap(),
             "localhost",
             Some(cpem.as_str()),
-            Some(ckem.as_str())
+            Some(ckem.as_str()),
+            None
         )
         .is_ok());
     }
@@ -2375,4 +2431,86 @@ mod pin_store_tests {
         );
         mitm.join().unwrap();
     }
+
+    // ---- Phase 44: dial-side bundleEID enforcement over the pin
+    // store dial path ----
+
+    #[test]
+    fn tls_expect_eid_enforced_on_pin_store_dials() {
+        use dtn_tcpcl::v4_tls_ca::AutoCertStore;
+
+        // Server certificate carrying dtn://peer.example/ as its
+        // bundleEID otherName SAN (RFC 9174 section 4.4.1).
+        let dir = temp_dir("expect-eid");
+        let ca_store = AutoCertStore::open(&dir).unwrap();
+        let issued = ca_store
+            .ensure_node_cert_eid("peer-1", Some("dtn://peer.example/"))
+            .unwrap();
+        let cert_pem = issued.cert_chain_pem();
+        let key_pem = issued.key_pem.clone();
+        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
+        let setup2 = server_setup.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let node = Arc::new(Mutex::new(
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            node.lock()
+                .unwrap()
+                .send(Eid::ipn(1, 0), b"eid-ok".to_vec(), 3600)
+                .unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let tls = setup2.upgrade(stream).unwrap();
+            exchange_v4_counted(&node, None, tls, false).unwrap();
+            // Second leg: the impostor-expectation client fails its
+            // own upgrade and drops the connection.
+            let (stream2, _) = listener.accept().unwrap();
+            let _ = setup2.upgrade(stream2);
+        });
+
+        let store_path = dir.join("tls-pins.txt");
+        let node_a = Arc::new(Mutex::new(
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"hello peer".to_vec(), 3600)
+            .unwrap();
+        let host = addr.ip().to_string();
+        let addr_str = format!("{host}:{}", addr.port());
+
+        // Matching expected EID: the TOFU dial succeeds and the pin
+        // is persisted.
+        {
+            let store = Arc::new(Mutex::new(TofuPinStore::open(&store_path).unwrap()));
+            let log: Option<Arc<Mutex<ContactLog>>> =
+                Some(Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap())));
+            let stream = TcpStream::connect(addr).unwrap();
+            tls_pin_store_sync(
+                &node_a, None, stream, &addr_str, &host, &store, &log,
+                Some("dtn://peer.example/"),
+            );
+            assert_eq!(store.lock().unwrap().len(), 1, "pin learned");
+        }
+
+        // An expected EID that does NOT match the certificate fails
+        // the contact closed: the pin store is untouched and the
+        // failed contact is logged.
+        {
+            let store = Arc::new(Mutex::new(TofuPinStore::open(&store_path).unwrap()));
+            let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
+            let stream = TcpStream::connect(addr).unwrap();
+            tls_pin_store_sync(
+                &node_a, None, stream, &addr_str, &host, &store, &log,
+                Some("dtn://impostor.example/"),
+            );
+            assert_eq!(store.lock().unwrap().len(), 1, "pin store untouched");
+            assert_eq!(log.lock().unwrap().count().unwrap(), 1, "failed contact logged");
+        }
+        server.join().unwrap();
+    }
 }
+
