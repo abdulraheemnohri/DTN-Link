@@ -1,4 +1,4 @@
-successfully downloaded text file (SHA: 0bd26dab2da578b834edf3b85a3cadaa28b1b32b)//! dtn-daemon — a real TCP DTN node with optional BPSec security.
+//! dtn-daemon — a real TCP DTN node with optional BPSec security.
 //!
 //! Two contact protocols are supported:
 //!   * TCPCL-lite (`exchange`, Phase 4): length-prefixed frames.
@@ -149,6 +149,61 @@ pub struct DaemonConfig {
     /// --tls-pin dial path and the Phase 42 pin-store dial path.
     /// Requires the cargo feature "tls".
     pub tls_expect_eid: Option<String>,
+    /// Phase 45: per-peer expected peer EIDs for TLS dials (RFC 9174
+    /// section 4.4.1) — "peer=eid" specs parsed with
+    /// [`parse_peer_eid_spec`], where peer is a "host:port" dial
+    /// address or a bare host. When a pin-store dial resolves to a
+    /// peer with a per-peer expectation, the certificate's bundleEID
+    /// otherName SAN must match it (an exact "host:port" match wins
+    /// over a bare-host match); peers without their own expectation
+    /// fall back to the daemon-wide `tls_expect_eid`. This is what
+    /// multi-gateway deployments need: different gateways carry
+    /// different EIDs while sharing one pin store. Requires the
+    /// cargo feature "tls".
+    pub tls_expect_peer_eid: Vec<(String, String)>,
+}
+
+/// Phase 45: parse a per-peer EID expectation spec "peer=eid" into
+/// (peer, eid). The peer is a "host:port" dial address or a bare
+/// host; the eid is the bundleEID otherName SAN the peer certificate
+/// must carry (RFC 9174 section 4.4.1). Both sides must be non-empty
+/// after trimming; only the FIRST '=' splits.
+pub fn parse_peer_eid_spec(spec: &str) -> Result<(String, String), String> {
+    let spec = spec.trim();
+    let (peer, eid) = spec.split_once('=').ok_or_else(|| {
+        "expected <peer>=<eid> (e.g. gateway.example.net:4556=dtn://gateway.example.net/)"
+            .to_string()
+    })?;
+    let peer = peer.trim();
+    let eid = eid.trim();
+    if peer.is_empty() {
+        return Err("empty peer address".to_string());
+    }
+    if eid.is_empty() {
+        return Err("empty expected EID".to_string());
+    }
+    Ok((peer.to_string(), eid.to_string()))
+}
+
+/// Phase 45: resolve the expected EID for one dial: an exact
+/// "host:port" match wins over a bare-host match; None when the peer
+/// has no per-peer expectation (the caller falls back to the
+/// daemon-wide default).
+#[cfg(feature = "tls")]
+fn expected_eid_for(
+    expectations: &[(String, String)],
+    addr: &str,
+    host: &str,
+) -> Option<String> {
+    for (peer, eid) in expectations {
+        if peer == addr {
+            return Some(eid.clone());
+        }
+    }
+    expectations
+        .iter()
+        .find(|(peer, _)| peer == host)
+        .map(|(_, eid)| eid.clone())
 }
 
 /// Accept-side TLS configuration (RFC 9174 section 4.4): the PEM
@@ -950,6 +1005,7 @@ fn sync_peers(
     log: Option<Arc<Mutex<ContactLog>>>,
     _tls_client: TlsClientOpt,
     _pin_store: PinStoreOpt,
+    expect_eids: Vec<(String, String)>,
     _expect_eid: Option<String>,
 ) {
     loop {
@@ -977,7 +1033,8 @@ fn sync_peers(
                                 &host,
                                 store,
                                 &log,
-                                _expect_eid.as_deref(),
+                                expected_eid_for(&expect_eids, addr, &host)
+                                    .or(_expect_eid.as_deref()),
                             );
                             continue;
                         }
@@ -1150,6 +1207,13 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
             "TLS EID enforcement requested but this binary was built without the \"tls\" cargo feature",
         ));
     }
+    #[cfg(not(feature = "tls"))]
+    if !cfg.tls_expect_peer_eid.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "per-peer TLS EID enforcement requested but this binary was built without the \"tls\" cargo feature",
+        ));
+    }
 
     let node = Arc::new(Mutex::new(node));
     let listener = TcpListener::bind(&cfg.listen)?;
@@ -1182,6 +1246,7 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
         let log = contact_log.clone();
         let pin_store = tls_pin_store_opt;
         let expect_eid = cfg.tls_expect_eid.clone();
+        let expect_eids = cfg.tls_expect_peer_eid.clone();
         std::thread::spawn(move || {
             sync_peers(
                 sync_node,
@@ -1191,6 +1256,7 @@ pub fn run(cfg: DaemonConfig) -> std::io::Result<()> {
                 log,
                 tls_client_opt,
                 pin_store,
+                expect_eids,
                 expect_eid,
             )
         });
@@ -2508,6 +2574,143 @@ mod pin_store_tests {
                 Some("dtn://impostor.example/"),
             );
             assert_eq!(store.lock().unwrap().len(), 1, "pin store untouched");
+            assert_eq!(log.lock().unwrap().count().unwrap(), 1, "failed contact logged");
+        }
+        server.join().unwrap();
+    }
+
+    // ---- Phase 45: per-peer bundleEID expectations on the pin
+    // store dial path ----
+
+    #[test]
+    fn parse_peer_eid_spec_accepts_and_rejects() {
+        assert_eq!(
+            parse_peer_eid_spec("gateway.example.net:4556=dtn://gateway.example.net/").unwrap(),
+            (
+                "gateway.example.net:4556".to_string(),
+                "dtn://gateway.example.net/".to_string()
+            )
+        );
+        // A bare host peer and surrounding whitespace are fine.
+        assert_eq!(
+            parse_peer_eid_spec(" gateway.example.net = dtn://gw/ ").unwrap(),
+            ("gateway.example.net".to_string(), "dtn://gw".to_string())
+        );
+        // Only the FIRST '=' splits.
+        assert_eq!(
+            parse_peer_eid_spec("h:4556=eid=extra").unwrap(),
+            ("h:4556".to_string(), "eid=extra".to_string())
+        );
+        assert!(parse_peer_eid_spec("gateway.example.net:4556").is_err());
+        assert!(parse_peer_eid_spec("=dtn://gw/").is_err());
+        assert!(parse_peer_eid_spec("gateway.example.net:4556=").is_err());
+        assert!(parse_peer_eid_spec("  =  ").is_err());
+    }
+
+    #[test]
+    fn expected_eid_resolution_prefers_exact_addr() {
+        let exp = vec![
+            ("10.0.0.8:4556".to_string(), "dtn://gw-a/".to_string()),
+            ("10.0.0.8".to_string(), "dtn://gw-host/".to_string()),
+        ];
+        assert_eq!(
+            expected_eid_for(&exp, "10.0.0.8:4556", "10.0.0.8").as_deref(),
+            Some("dtn://gw-a/")
+        );
+        // Another port of the same host matches the bare-host entry.
+        assert_eq!(
+            expected_eid_for(&exp, "10.0.0.8:9999", "10.0.0.8").as_deref(),
+            Some("dtn://gw-host/")
+        );
+        // An unlisted peer has no per-peer expectation.
+        assert_eq!(expected_eid_for(&exp, "10.0.0.9:4556", "10.0.0.9"), None);
+        assert!(expected_eid_for(&[], "a:4556", "a").is_none());
+    }
+
+    /// Two gateways behind ONE pin store: each dial address carries
+    /// its own expected bundleEID. The exact-addr expectation passes
+    /// against the matching certificate; the second dial (same host,
+    /// different port) carries a per-peer expectation that does NOT
+    /// match its certificate, so the contact fails closed before any
+    /// TCPCL traffic and the failed contact is logged.
+    #[test]
+    fn tls_per_peer_expect_eid_on_pin_store_dials() {
+        use dtn_tcpcl::v4_tls_ca::AutoCertStore;
+
+        let dir = temp_dir("per-peer-eid");
+        let ca_store = AutoCertStore::open(&dir).unwrap();
+        let issued = ca_store
+            .ensure_node_cert_eid("peer-1", Some("dtn://gw-a.example/"))
+            .unwrap();
+        let cert_pem = issued.cert_chain_pem();
+        let key_pem = issued.key_pem.clone();
+        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
+        let setup2 = server_setup.clone();
+
+        // Two listeners on the same host, different ports: the
+        // multi-gateway shape that per-peer expectations exist for.
+        let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a1 = l1.local_addr().unwrap();
+        let a2 = l2.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let node = Arc::new(Mutex::new(
+                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+            ));
+            node.lock()
+                .unwrap()
+                .send(Eid::ipn(1, 0), b"gw-a hello".to_vec(), 3600)
+                .unwrap();
+            let (stream, _) = l1.accept().unwrap();
+            let tls = setup2.upgrade(stream).unwrap();
+            exchange_v4_counted(&node, None, tls, false).unwrap();
+            // Second leg: the mismatched per-peer expectation fails
+            // the client's own upgrade; the server side is dropped.
+            let (stream2, _) = l2.accept().unwrap();
+            let _ = setup2.upgrade(stream2);
+        });
+
+        let store_path = dir.join("tls-pins.txt");
+        let node_a = Arc::new(Mutex::new(
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        node_a
+            .lock()
+            .unwrap()
+            .send(Eid::ipn(2, 0), b"hello gw".to_vec(), 3600)
+            .unwrap();
+        let host = "127.0.0.1";
+        let addr1 = format!("{host}:{}", a1.port());
+        let addr2 = format!("{host}:{}", a2.port());
+        let expectations = vec![
+            (addr1.clone(), "dtn://gw-a.example/".to_string()),
+            (addr2.clone(), "dtn://impostor.example/".to_string()),
+        ];
+
+        // Leg 1: exact-addr expectation matches the certificate —
+        // the TOFU dial succeeds and the pin is persisted.
+        {
+            let store = Arc::new(Mutex::new(TofuPinStore::open(&store_path).unwrap()));
+            let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
+            let stream = TcpStream::connect(a1).unwrap();
+            tls_pin_store_sync(
+                &node_a, None, stream, &addr1, host, &store, &log,
+                expected_eid_for(&expectations, &addr1, host).as_deref(),
+            );
+            assert_eq!(store.lock().unwrap().len(), 1, "pin learned for leg 1");
+        }
+
+        // Leg 2: the per-peer expectation for the SECOND address does
+        // not match the certificate — the contact fails closed and
+        // the failed contact is logged.
+        {
+            let store = Arc::new(Mutex::new(TofuPinStore::open(&store_path).unwrap()));
+            let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
+            let stream = TcpStream::connect(a2).unwrap();
+            tls_pin_store_sync(
+                &node_a, None, stream, &addr2, host, &store, &log,
+                expected_eid_for(&expectations, &addr2, host).as_deref(),
+            );
             assert_eq!(log.lock().unwrap().count().unwrap(), 1, "failed contact logged");
         }
         server.join().unwrap();

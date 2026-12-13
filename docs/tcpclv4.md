@@ -1,4 +1,4 @@
-successfully downloaded text file (SHA: 6b019dc5de578856bc99702c84c0ab3cb4e17cd3)# TCPCLv4 (RFC 9174) — session protocol
+# TCPCLv4 (RFC 9174) — session protocol
 
 DTN-Link implements the TCP convergence-layer protocol version 4 at the
 wire level in `crates/dtn-tcpcl/src/v4.rs`, with an SDNV codec in
@@ -388,6 +388,42 @@ The daemon wires this on both TLS dial paths:
 
 Honest scope: the expectation is per daemon (one EID for all
 TLS-dialed peers), matching the single-gateway deployment the pin
-store documents; per-peer expectations are future work. Without
-`--tls-expect-eid` the dial side behaves exactly as before. Both
-features require the cargo feature "tls".
+store documents; Phase 45 (below) adds per-peer expectations.
+Without `--tls-expect-eid` the dial side behaves exactly as before.
+Both features require the cargo feature "tls".
+
+## Per-peer bundleEID expectations (Phase 45)
+
+Phase 44 enforced one EID for every TLS dial of a daemon. Phase 45
+makes the expectation per peer (RFC 9174 section 4.4.1), which is
+what a multi-gateway deployment needs: one persisted pin store
+(`--tls-pin-store`), several gateways behind it, each carrying a
+DIFFERENT bundleEID in its certificate.
+
+The daemon takes repeatable specs:
+
+    dtn-link daemon \
+      --peers gw-a.example.net:4556,gw-b.example.net:4556 \
+      --tls-pin-store ~/.dtn-link/tls-pins.txt \
+      --tls-expect-peer-eid gw-a.example.net:4556=dtn://gw-a.example/ \
+      --tls-expect-peer-eid gw-b.example.net:4556=dtn://gw-b.example/
+
+Resolution per dial (dtn_daemon::expected_eid_for):
+
+- an exact "host:port" match wins,
+- otherwise a bare-host spec ("gw-a.example.net=dtn://gw-a.example/")
+  applies to every port of that host,
+- otherwise the daemon-wide `--tls-expect-eid` applies,
+- otherwise no bundleEID is enforced (the pin still is).
+
+The check stays inside the TLS upgrade — a peer presenting a
+different (or no) bundleEID never reaches the TCPCL contact header,
+its pin is never persisted on a TOFU learn, and the failed contact
+lands in the contact log. Fail-closed without the cargo feature
+"tls".
+
+Honest scope: per-peer expectations apply to the pin-store dial path
+(the multi-gateway shape); an explicit `--tls-pin` dial is by
+construction a single peer and keeps `--tls-expect-eid`. The pin
+store itself is host-keyed, so two ports of the same host share one
+pin while their expectations are resolved per dial address.

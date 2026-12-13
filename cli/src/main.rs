@@ -1,4 +1,4 @@
-successfully downloaded text file (SHA: d6b9ef23a19f5c7d4076f77d27e25c0a58961c1c)//! dtn-link CLI (Phases 1-8 + management + federation + app layer).
+//! dtn-link CLI (Phases 1-8 + management + federation + app layer).
 use dtn_bpv7::{Bundle, Eid};
 use dtn_core::Node;
 use dtn_routing::Strategy;
@@ -391,6 +391,44 @@ fn main() {
                 eprintln!("error: --tls-expect-eid requires the \"tls\" cargo feature");
                 std::process::exit(2);
             }
+            // Phase 45: --tls-expect-peer-eid <peer=eid> (repeatable) —
+            // per-peer bundleEID expectations for the pin-store dial
+            // path (RFC 9174 section 4.4.1). The peer is a dial
+            // address (host:port) or a bare host; the exact address
+            // wins over the bare host; peers without their own
+            // expectation fall back to --tls-expect-eid. This is the
+            // multi-gateway shape: one pin store, gateways with
+            // different EIDs.
+            let tls_expect_peer_eid_specs: Vec<String> = args
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.as_str() == "--tls-expect-peer-eid")
+                .filter_map(|(i, _)| args.get(i + 1).cloned())
+                .collect();
+            #[cfg(feature = "tls")]
+            let tls_expect_peer_eid: Vec<(String, String)> = {
+                let mut out = Vec::new();
+                for spec in &tls_expect_peer_eid_specs {
+                    match dtn_daemon::parse_peer_eid_spec(spec) {
+                        Ok(p) => out.push(p),
+                        Err(e) => {
+                            eprintln!("error: --tls-expect-peer-eid {spec}: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                out
+            };
+            #[cfg(not(feature = "tls"))]
+            let tls_expect_peer_eid: Vec<(String, String)> = {
+                if !tls_expect_peer_eid_specs.is_empty() {
+                    eprintln!(
+                        "error: --tls-expect-peer-eid requires the \"tls\" cargo feature"
+                    );
+                    std::process::exit(2);
+                }
+                Vec::new()
+            };
             // Phase 31: mutual TLS. --tls-client-pin (repeatable) pins
             // the CLIENT certificates this daemon accepts (accept
             // side); --tls-client-cert + --tls-client-key present OUR
@@ -491,6 +529,7 @@ fn main() {
                 tls_client,
                 tls_pin_store: tls_pin_store.map(std::path::PathBuf::from),
                 tls_expect_eid,
+                tls_expect_peer_eid,
             };
             dtn_daemon::run(cfg).expect("daemon failed");
         }
@@ -1259,7 +1298,7 @@ usage:
   dtn-link chat poll
   dtn-link chat list [alias|eid]
   dtn-link forward <dtn://peer> [strategy]
-  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem] | --tls-auto dir | --tls-pin-store file] [--tls-expect-eid eid]
+  dtn-link daemon --listen 0.0.0.0:4556 [--peers host:port,...] [--strategy epidemic|spray|opportunistic] [--interval 30] [--no-enforce-tofu] [--insecure] [--tls-cert pem --tls-key pem [--tls-client-pin hex]... | --tls-pin hex|@pem --tls-name host [--tls-client-cert pem --tls-client-key pem] | --tls-auto dir | --tls-pin-store file] [--tls-expect-eid eid] [--tls-expect-peer-eid peer=eid]...
   dtn-link tls pins list [--pin-store file]\n  dtn-link tls pins remove <host> [--pin-store file]\n  dtn-link verify <pubkey-hex>   (bundle bytes on stdin)
   dtn-link keyring wot add-root|list|introduce|record|untrust
   dtn-link tle passes <tle-file> <lat> <lon> [min-elevation-deg] [hours]

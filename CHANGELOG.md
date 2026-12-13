@@ -1,3 +1,29 @@
+## 0.44.0 (2026-12-13)
+
+Phase 45 — per-peer dial-side bundleEID expectations (RFC 9174
+section 4.4.1) for multi-gateway pin-store deployments.
+
+- dtn-daemon: DaemonConfig::tls_expect_peer_eid holds "peer=eid"
+  specs parsed with the new public dtn_daemon::parse_peer_eid_spec
+  (peer = a host:port dial address or a bare host; both sides must
+  be non-empty; only the first '=' splits). The Phase 42 pin-store
+  dial path resolves the expectation per contact with the new
+  expected_eid_for helper — an exact host:port match wins over a
+  bare-host match — and falls back to the daemon-wide
+  DaemonConfig::tls_expect_eid for unlisted peers, so one pin store
+  can front gateways with different bundleEIDs. The enforcement
+  itself is unchanged Phase 44 machinery inside the TLS upgrade: a
+  mismatching or missing bundleEID SAN fails the contact closed
+  before any TCPCL traffic, a TOFU learn never persists such a pin,
+  and the failed contact is logged. Fail-closed without the tls
+  feature.
+- cli: `dtn-link daemon --tls-expect-peer-eid <peer=eid>`
+  (repeatable, rejected at startup without the tls feature).
+- Tests: parse_peer_eid_spec accept/reject cases, exact-addr-over-
+  host resolution, and a live two-port loopback dial test (matching
+  expectation delivers and learns the pin; a mismatching per-peer
+  expectation fails the contact closed and is logged).
+
 ## 0.43.0 (2026-12-12)
 
 Phase 44 — dial-side bundleEID SAN enforcement (RFC 9174 section
