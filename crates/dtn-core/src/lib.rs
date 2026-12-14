@@ -1,7 +1,7 @@
 //! dtn-core — the node engine that ties BPv7, identity, storage and
 //! routing together (multi-hop store-carry-forward included).
 
-pub use dtn_bpv7::{Bundle, BundleId, Eid, BPV7_VERSION};
+pub use dtn_bpv7::{reassemble_from_prefix, Bundle, BundleId, Eid, BPV7_VERSION};
 pub use dtn_identity::NodeIdentity;
 pub use dtn_routing::{Decision, RoutingEngine, Strategy};
 pub use dtn_storage::BundleStore;

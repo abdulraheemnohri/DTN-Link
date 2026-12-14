@@ -236,6 +236,149 @@ impl Bundle {
     }
 }
 
+/// Upper bound on the announced total length a reactive-fragment
+/// reassembly will honor, so a hostile fragment cannot drive a huge
+/// preallocation (`reassemble_from_prefix`).
+pub const MAX_REASSEMBLY_TOTAL: u64 = 64 * 1024 * 1024;
+
+/// Metadata carried by a reactive-fragmentation fragment bundle's
+/// payload block (RFC 9171 section 4.2.1 style): where the carried
+/// tail starts inside the original transfer, how long the original
+/// transfer was, and the original bundle's creation timestamp for
+/// traceability. `data` holds the fragment's own payload bytes (the
+/// carried tail).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FragmentInfo {
+    pub offset: u64,
+    pub total: u64,
+    pub orig_ts: (u64, u64),
+    pub data: Vec<u8>,
+}
+
+impl Bundle {
+    /// Build a reactive-fragmentation fragment bundle (RFC 9171
+    /// section 4.2.1 style): a fresh, self-contained bundle addressed
+    /// like the original whose payload block carries
+    /// `[crc-type, [offset, total], tail-bytes, [orig-creation-ts]]`,
+    /// with the tail of the original transfer's wire encoding
+    /// starting at `offset`. The fresh creation timestamp `(now,
+    /// seq)` keeps the fragment's bundle identity distinct from the
+    /// original's so the bundle store retains both.
+    pub fn fragment_tail(
+        &self,
+        wire: &[u8],
+        offset: usize,
+        seq: u64,
+        now: u64,
+    ) -> Result<Bundle, String> {
+        if offset == 0 || offset >= wire.len() {
+            return Err("fragment offset must split the transfer".into());
+        }
+        let record = cbor::encode(&Value::Array(vec![
+            Value::Uint(0), // CRC type of the fragmented payload block: none
+            Value::Array(vec![
+                Value::Uint(offset as u64),
+                Value::Uint(wire.len() as u64),
+            ]),
+            Value::Bytes(wire[offset..].to_vec()),
+            Value::Array(vec![
+                Value::Uint(self.primary.creation_ts.0),
+                Value::Uint(self.primary.creation_ts.1),
+            ]),
+        ]));
+        let mut frag = Bundle {
+            primary: self.primary.clone(),
+            blocks: vec![CanonicalBlock {
+                type_code: 1,
+                block_number: 1,
+                control_flags: 0,
+                data: record,
+            }],
+        };
+        frag.primary.creation_ts = (now, seq);
+        Ok(frag)
+    }
+
+    /// Fragment metadata when this bundle is a reactive-fragmentation
+    /// fragment (see [`Bundle::fragment_tail`]); None for whole
+    /// bundles and for malformed fragment payloads.
+    pub fn fragment_info(&self) -> Option<FragmentInfo> {
+        let payload = self.payload()?;
+        let (v, used) = cbor::decode(payload).ok()?;
+        if used != payload.len() {
+            return None;
+        }
+        let Value::Array(a) = v else {
+            return None;
+        };
+        if a.len() != 4 {
+            return None;
+        }
+        let Value::Uint(_) = a[0] else {
+            return None;
+        };
+        let Value::Array(range) = &a[1] else {
+            return None;
+        };
+        if range.len() != 2 {
+            return None;
+        }
+        let Value::Uint(offset) = range[0] else {
+            return None;
+        };
+        let Value::Uint(total) = range[1] else {
+            return None;
+        };
+        let Value::Bytes(data) = &a[2] else {
+            return None;
+        };
+        let Value::Array(ts) = &a[3] else {
+            return None;
+        };
+        if ts.len() != 2 {
+            return None;
+        }
+        let Value::Uint(t0) = ts[0] else {
+            return None;
+        };
+        let Value::Uint(t1) = ts[1] else {
+            return None;
+        };
+        Some(FragmentInfo {
+            offset,
+            total,
+            orig_ts: (t0, t1),
+            data: data.clone(),
+        })
+    }
+}
+
+/// Reassemble the original transfer from a retained wire prefix and a
+/// reactive-fragmentation fragment bundle (see
+/// [`Bundle::fragment_tail`]): the fragment must continue the prefix
+/// exactly (offset == prefix length), the combined length must match
+/// the announced total, and the reassembled bytes must decode as a
+/// complete bundle. Returns the reassembled wire encoding.
+pub fn reassemble_from_prefix(prefix: &[u8], fragment: &Bundle) -> Option<Vec<u8>> {
+    let fi = fragment.fragment_info()?;
+    // A hostile fragment must not drive a huge preallocation; the
+    // announced total is bounded before the buffer is reserved.
+    if fi.total > MAX_REASSEMBLY_TOTAL {
+        return None;
+    }
+    if fi.offset != prefix.len() as u64 {
+        return None;
+    }
+    if fi.total != prefix.len() as u64 + fi.data.len() as u64 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(fi.total as usize);
+    out.extend_from_slice(prefix);
+    out.extend_from_slice(&fi.data);
+    Bundle::decode(&out).ok()?;
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +425,47 @@ mod tests {
     #[test]
     fn rejects_malformed() {
         assert!(Bundle::decode(&[0x81, 0x07]).is_err());
+    }
+
+    #[test]
+    fn fragment_tail_carries_metadata_and_tail() {
+        let b = sample();
+        let wire = b.encode();
+        let frag = b.fragment_tail(&wire, 3, 9, 2000).unwrap();
+        let fi = frag.fragment_info().expect("fragment metadata");
+        assert_eq!(fi.offset, 3);
+        assert_eq!(fi.total, wire.len() as u64);
+        assert_eq!(fi.orig_ts, (1000, 1));
+        assert_eq!(fi.data, &wire[3..]);
+        // The fragment is an ordinary bundle: it survives encode/decode.
+        let decoded = Bundle::decode(&frag.encode()).unwrap();
+        assert_eq!(decoded.fragment_info().as_ref(), Some(&fi));
+        // A whole bundle is not a fragment.
+        assert_eq!(sample().fragment_info(), None);
+    }
+
+    #[test]
+    fn fragment_tail_rejects_bad_offsets() {
+        let b = sample();
+        let wire = b.encode();
+        assert!(b.fragment_tail(&wire, 0, 1, 1).is_err());
+        assert!(b.fragment_tail(&wire, wire.len(), 1, 1).is_err());
+    }
+
+    #[test]
+    fn reassemble_from_prefix_completes_the_transfer() {
+        let b = sample();
+        let wire = b.encode();
+        let cut = wire.len() / 2;
+        let frag = b.fragment_tail(&wire, cut, 5, 2000).unwrap();
+        let full = reassemble_from_prefix(&wire[..cut], &frag).expect("reassembles");
+        assert_eq!(full, wire);
+        // A stale prefix does not reassemble.
+        assert!(reassemble_from_prefix(&wire[..1], &frag).is_none());
+        // A fragment continuing at the wrong offset is rejected.
+        let other = sample();
+        let wire2 = other.encode();
+        let frag2 = other.fragment_tail(&wire2, cut + 1, 6, 2000).unwrap();
+        assert!(reassemble_from_prefix(&wire[..cut], &frag2).is_none());
     }
 }

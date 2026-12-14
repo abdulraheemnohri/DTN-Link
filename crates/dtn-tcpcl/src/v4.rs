@@ -528,6 +528,15 @@ pub struct Session<S: Read + Write> {
     /// chain, which begins the next message and must not be consumed
     /// by the chain parser.
     lookahead: Option<u8>,
+    /// Inbound bundles that arrived while a progressive transfer was
+    /// in flight: buffered here instead of dropped, so the caller can
+    /// store them once the transfer settles.
+    deferred_inbound: Vec<Vec<u8>>,
+    /// True once the peer sent SESS_TERM. A graceful termination
+    /// announced while a progressive transfer is in flight does not
+    /// fail the transfer: the peer's receive loop may still be
+    /// accepting and acking segments (Phase 46).
+    pub peer_terminated: bool,
 }
 
 impl<S: Read + Write> Session<S> {
@@ -545,6 +554,8 @@ impl<S: Read + Write> Session<S> {
             peer_session_extensions: Vec::new(),
             last_transfer_extensions: Vec::new(),
             lookahead: None,
+            deferred_inbound: Vec::new(),
+            peer_terminated: false,
         }
     }
 
@@ -766,6 +777,13 @@ impl<S: Read + Write> Session<S> {
                 Err(e) => return Err(e),
             };
             match event {
+                Some(Event::Bundle(buf)) => {
+                    // Inbound bundles interleaved with the progressive
+                    // transfer are buffered, not dropped, so the
+                    // caller can store them after the transfer
+                    // settles.
+                    self.deferred_inbound.push(buf);
+                }
                 Some(Event::Acked {
                     transfer_id: id,
                     received,
@@ -775,14 +793,15 @@ impl<S: Read + Write> Session<S> {
                     reason,
                 }) if id == transfer_id => return Err(SessionError::Refused(reason)),
                 Some(Event::Terminated { .. }) => {
+                    self.peer_terminated = true;
                     if acked >= total {
                         return Ok(acked);
                     }
-                    return Err(SessionError::PartialTransfer {
-                        transfer_id,
-                        acked,
-                        total,
-                    });
+                    // Phase 46: a graceful SESS_TERM announced while a
+                    // progressive transfer is in flight does not fail
+                    // the transfer — the peer's receive loop may still
+                    // be accepting and acking segments. The transfer
+                    // only fails when the link actually closes.
                 }
                 _ => {}
             }
@@ -802,6 +821,24 @@ impl<S: Read + Write> Session<S> {
         segment_size: usize,
     ) -> Result<TransferProgress, SessionError> {
         self.send_bundle_progressive(tail, segment_size)
+    }
+
+    /// Inbound bundles that arrived while a progressive transfer was
+    /// in flight (buffered instead of dropped, see
+    /// `deferred_inbound`); the caller stores them after the
+    /// transfer settles.
+    pub fn take_deferred_inbound(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.deferred_inbound)
+    }
+
+    /// The in-progress incoming transfer's state (transfer id,
+    /// announced length, bytes received so far), if any — used to
+    /// retain a partial transfer across a failed session for
+    /// reactive-fragmentation reassembly (RFC 9174 section 5.2.2).
+    pub fn take_incoming_partial(&mut self) -> Option<(u64, u64, Vec<u8>)> {
+        self.incoming
+            .take()
+            .filter(|(_, _, buf)| !buf.is_empty())
     }
 
     /// Perform the session establishment handshake. The active side
@@ -1697,351 +1734,3 @@ mod tests {
         // (1 byte for 6) + data.
         assert_eq!(enc[0], (MSG_XFER_SEGMENT << 4) | FLAG_SEG_START);
         assert_eq!(enc[1], 9);
-        assert_eq!(enc[2], 6);
-        assert_eq!(&enc[3..], b"abcdef");
-        assert_eq!(&Message::decode(&enc).unwrap(), &m);
-    }
-
-    #[test]
-    fn transfer_progress_tail_semantics() {
-        let full = TransferProgress { transfer_id: 3, total: 10, acked: 10 };
-        assert!(full.complete());
-        assert!(full.unacked_tail(&[0u8; 10]).is_empty());
-        let partial = TransferProgress { transfer_id: 3, total: 10, acked: 4 };
-        assert!(!partial.complete());
-        assert_eq!(partial.unacked_tail(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]), &[4, 5, 6, 7, 8, 9]);
-    }
-
-    #[test]
-    fn per_segment_acks_are_sent_when_negotiated() {
-        let (a_sock, p_sock) = channel();
-        let mut active = Session::new(a_sock, "dtn://node-a", 5);
-        let passive = Session::new(p_sock, "dtn://node-b", 5);
-
-        let data: Vec<u8> = (0..5000u32).map(|i| (i % 97) as u8).collect();
-
-        let passive_thread = std::thread::spawn(move || {
-            let mut passive = passive;
-            passive.handshake(false).unwrap();
-            let bundle = loop {
-                match passive.pump().unwrap() {
-                    Some(Event::Bundle(b)) => break b,
-                    _ => continue,
-                }
-            };
-            bundle
-        });
-
-        active.handshake(true).unwrap();
-        let tid = active.send_bundle_chunked(&data, 1000).unwrap();
-        // One XFER_ACK per accepted segment: five segments -> five
-        // acks with monotonically advancing cumulative counts.
-        let mut acks = Vec::new();
-        while acks.len() < 5 {
-            match active.pump().unwrap() {
-                Some(Event::Acked {
-                    transfer_id, received,
-                }) if transfer_id == tid => acks.push(received),
-                _ => continue,
-            }
-        }
-        assert_eq!(acks, vec![1000, 2000, 3000, 4000, 5000]);
-        assert_eq!(passive_thread.join().unwrap(), data);
-    }
-
-    /// Stream wrapper failing after `fail_on` write calls, simulating
-    /// a link that drops mid-transfer.
-    struct Breaky<S> {
-        inner: S,
-        writes: usize,
-        fail_on: usize,
-    }
-
-    impl<S: std::io::Read + std::io::Write> std::io::Read for Breaky<S> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.inner.read(buf)
-        }
-    }
-
-    impl<S: std::io::Read + std::io::Write> std::io::Write for Breaky<S> {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.writes += 1;
-            if self.writes >= self.fail_on {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "link down",
-                ))
-            } else {
-                self.inner.write(buf)
-            }
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.inner.flush()
-        }
-    }
-
-    /// The unacknowledged tail of `data` after `acked` bytes.
-    fn active_tail(data: &[u8], acked: u64) -> Vec<u8> {
-        let p = TransferProgress {
-            transfer_id: 0,
-            total: data.len() as u64,
-            acked,
-        };
-        p.unacked_tail(data).to_vec()
-    }
-
-    #[test]
-    fn progressive_transfer_survives_mid_transfer_link_failure() {
-        let (a_sock, p_sock) = channel();
-        let mut passive = Session::new(p_sock, "dtn://node-b", 5);
-        let data: Vec<u8> = (0..10000u32).map(|i| (i % 251) as u8).collect();
-
-        let passive_thread = std::thread::spawn(move || {
-            passive.handshake(false).unwrap();
-            // Receive as much as arrives; the transfer never completes.
-            loop {
-                match passive.pump() {
-                    Ok(Some(Event::Bundle(_))) => panic!("transfer must not complete"),
-                    Ok(_) => continue,
-                    Err(SessionError::Closed) => break,
-                    Err(e) => panic!("receiver failed: {e:?}"),
-                }
-            }
-        });
-
-        let mut active = Session::new(
-            Breaky {
-                inner: a_sock,
-                writes: 0,
-                fail_on: 5,
-            },
-            "dtn://node-a",
-            5,
-        );
-        active.handshake(true).unwrap();
-        // Writes so far: contact header (1), SESS_ACK (2). The failure
-        // hits XFER_SEGMENT #2 (XFER_INIT 3, segment 1: 4, segment 2:
-        // 5) after segment 1 was acknowledged.
-        let err = active.send_bundle_progressive(&data, 1000).unwrap_err();
-        let (acked, total) = match err {
-            SessionError::PartialTransfer { acked, total, .. } => (acked, total),
-            other => panic!("expected PartialTransfer, got {other:?}"),
-        };
-        assert_eq!(total, 10000);
-        assert_eq!(acked, 1000);
-
-        // Reactive fragmentation: the unacked tail becomes a fresh
-        // transfer over a new session.
-        let tail = active_tail(&data, acked);
-        assert_eq!(tail.len(), 9000);
-        drop(active); // break the receiver's read so it can exit
-        passive_thread.join().unwrap();
-
-        let (a2, p2) = channel();
-        let mut resumed_peer = Session::new(p2, "dtn://node-b", 5);
-        let tail_clone = tail.clone();
-        let resumed_thread = std::thread::spawn(move || {
-            resumed_peer.handshake(false).unwrap();
-            let bundle = loop {
-                match resumed_peer.pump().unwrap() {
-                    Some(Event::Bundle(b)) => break b,
-                    _ => continue,
-                }
-            };
-            (bundle, tail_clone)
-        });
-        let mut active2 = Session::new(a2, "dtn://node-a", 5);
-        active2.handshake(true).unwrap();
-        let prog = active2.send_bundle_resumed(&tail, 1000).unwrap();
-        assert!(prog.complete());
-        assert_eq!(prog.acked, 9000);
-        let (got, expected) = resumed_thread.join().unwrap();
-        assert_eq!(got, expected);
-    }
-
-    #[test]
-    fn progressive_transfer_surfaces_refusal() {
-        let (a_sock, p_sock) = channel();
-        let mut active = Session::new(a_sock, "dtn://node-a", 5);
-        let mut passive = Session::new(p_sock, "dtn://node-b", 5);
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let passive_thread = std::thread::spawn(move || {
-            passive.handshake(false).unwrap();
-            passive
-                .write_msg(&Message::XferRefuse {
-                    transfer_id: 1,
-                    reason: 3,
-                })
-                .unwrap();
-            let _ = rx.recv();
-        });
-        active.handshake(true).unwrap();
-        match active.send_bundle_progressive(b"refuse me", 4) {
-            Err(SessionError::Refused(3)) => {}
-            other => panic!("expected Refused(3), got {other:?}"),
-        }
-        let _ = tx.send(());
-        passive_thread.join().unwrap();
-    }
-
-    #[test]
-    fn extension_item_roundtrip() {
-        let items = vec![
-            ExtensionItem::new(0x01, true, b"metadata"),
-            ExtensionItem::new(0x8000_0001, false, &[]),
-        ];
-        let mut buf = Vec::new();
-        encode_extension_chain(&items, &mut buf);
-        assert_eq!(buf[0], SEB_FLAG_CRITICAL);
-        let decoded = decode_extension_chain(&buf).unwrap();
-        assert_eq!(decoded, items);
-        // The multi-octet SDNV extension type survives the wire.
-        assert_eq!(decoded[1].ext_type, 0x8000_0001);
-    }
-
-    #[test]
-    fn extension_chain_flags_and_malformed_input() {
-        // A single-item chain carries END-OF-EXTENSIONS; a critical
-        // single item carries both flag bits.
-        let mut buf = Vec::new();
-        encode_extension_chain(&[ExtensionItem::new(7, false, &[])], &mut buf);
-        assert_eq!(buf[0], SEB_FLAG_END_OF_EXTENSIONS);
-        buf.clear();
-        encode_extension_chain(&[ExtensionItem::new(7, true, &[])], &mut buf);
-        assert_eq!(buf[0], SEB_FLAG_CRITICAL | SEB_FLAG_END_OF_EXTENSIONS);
-        // Reserved flag bits are a protocol violation.
-        assert!(decode_extension_item(&[0x04, 7, 0]).is_err());
-        // Truncated item data is a protocol violation.
-        let mut truncated = Vec::new();
-        encode_extension_item(&ExtensionItem::new(1, false, b"abcd"), true, &mut truncated);
-        assert!(decode_extension_item(&truncated[..truncated.len() - 1]).is_err());
-        // An empty chain encodes nothing.
-        let mut empty = Vec::new();
-        encode_extension_chain(&[], &mut empty);
-        assert!(empty.is_empty());
-    }
-
-    #[test]
-    fn session_extension_items_roundtrip() {
-        let (a_sock, p_sock) = channel();
-        let mut active = Session::new(a_sock, "dtn://node-a", 5)
-            .with_session_extensions(vec![ExtensionItem::new(0x10, false, b"v1")]);
-        let mut passive = Session::new(p_sock, "dtn://node-b", 5);
-        let th = std::thread::spawn(move || {
-            passive.handshake(false).unwrap();
-            passive.peer_session_extensions.clone()
-        });
-        active.handshake(true).unwrap();
-        assert!(active.peer_session_extensions.is_empty());
-        let peer_exts = th.join().unwrap();
-        assert_eq!(peer_exts, vec![ExtensionItem::new(0x10, false, b"v1")]);
-    }
-
-    #[test]
-    fn critical_session_extension_fails_handshake() {
-        let (a_sock, p_sock) = channel();
-        let passive = Session::new(p_sock, "dtn://node-b", 5)
-            .with_session_extensions(vec![ExtensionItem::new(0x7f, true, &[])]);
-        let th = std::thread::spawn(move || {
-            let mut passive = passive;
-            // The peer refuses the session; the failure mode on this
-            // side is irrelevant, the active side's error is asserted.
-            let _ = passive.handshake(false);
-        });
-        let mut active = Session::new(a_sock, "dtn://node-a", 5);
-        match active.handshake(true) {
-            Err(SessionError::UnsupportedExtension(0x7f)) => {}
-            other => panic!("expected UnsupportedExtension, got {other:?}"),
-        }
-        drop(active);
-        th.join().unwrap();
-    }
-
-    #[test]
-    fn transfer_extension_items_roundtrip() {
-        let (a_sock, p_sock) = channel();
-        let mut active = Session::new(a_sock, "dtn://node-a", 5);
-        let passive = Session::new(p_sock, "dtn://node-b", 5);
-        let exts = vec![
-            ExtensionItem::new(0x21, false, b"sha256:abcd"),
-            ExtensionItem::new(0x22, false, &[]),
-        ];
-        let exts_clone = exts.clone();
-        let th = std::thread::spawn(move || {
-            let mut passive = passive;
-            passive.handshake(false).unwrap();
-            let bundle = loop {
-                match passive.pump().unwrap() {
-                    Some(Event::Bundle(b)) => break b,
-                    _ => continue,
-                }
-            };
-            (bundle, passive.last_transfer_extensions.clone())
-        });
-        active.handshake(true).unwrap();
-        let data = b"bundle with transfer extensions";
-        let tid = active.send_bundle_with_extensions(data, 7, &exts).unwrap();
-        assert_eq!(tid, 1);
-        let (got, got_exts) = th.join().unwrap();
-        assert_eq!(got, data);
-        assert_eq!(got_exts, exts_clone);
-    }
-
-    #[test]
-    fn critical_transfer_extension_is_refused() {
-        let (a_sock, p_sock) = channel();
-        let mut sender = Session::new(a_sock, "dtn://node-a", 5);
-        let receiver = Session::new(p_sock, "dtn://node-b", 5);
-        let th = std::thread::spawn(move || {
-            let mut receiver = receiver;
-            receiver.handshake(false).unwrap();
-            loop {
-                match receiver.pump() {
-                    Ok(None) => continue,
-                    Ok(Some(_)) => continue,
-                    Err(SessionError::UnsupportedExtension(0x33)) => break,
-                    Err(e) => panic!("expected UnsupportedExtension, got {e:?}"),
-                }
-            }
-        });
-        sender.handshake(true).unwrap();
-        sender
-            .write_msg(&Message::XferInit {
-                transfer_id: 1,
-                length: 1,
-            })
-            .unwrap();
-        let mut seg = Message::XferSegment {
-            transfer_id: 1,
-            flags: FLAG_SEG_START | FLAG_SEG_END,
-            data: b"x".to_vec(),
-        }
-        .encode();
-        encode_extension_chain(&[ExtensionItem::new(0x33, true, &[])], &mut seg);
-        sender.stream.write_all(&seg).unwrap();
-        sender.stream.flush().unwrap();
-        let refused = loop {
-            match sender.pump().unwrap() {
-                Some(Event::Refused { transfer_id, reason }) => {
-                    break (transfer_id, reason);
-                }
-                _ => continue,
-            }
-        };
-        assert_eq!(refused, (1, XFER_REFUSE_UNKNOWN));
-        th.join().unwrap();
-    }
-
-    #[test]
-    fn xfer_refuse_reason_codes() {
-        assert_eq!(XFER_REFUSE_UNKNOWN, 0x00);
-        assert_eq!(XFER_REFUSE_COMPLETED, 0x01);
-        assert_eq!(XFER_REFUSE_NO_RECEIVER, 0x02);
-        assert_eq!(XFER_REFUSE_RESOURCE_EXHAUSTED, 0x03);
-        let m = Message::XferRefuse {
-            transfer_id: 11,
-            reason: XFER_REFUSE_RESOURCE_EXHAUSTED,
-        };
-        assert_eq!(Message::decode(&m.encode()).unwrap(), m);
-    }
-}

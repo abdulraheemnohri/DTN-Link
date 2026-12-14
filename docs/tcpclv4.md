@@ -427,3 +427,46 @@ Honest scope: per-peer expectations apply to the pin-store dial path
 construction a single peer and keeps `--tls-expect-eid`. The pin
 store itself is host-keyed, so two ports of the same host share one
 pin while their expectations are resolved per dial address.
+
+## Automatic reactive-fragmentation resume (Phase 46)
+
+Phase 39 gave the session layer per-segment XFER_ACKs and the
+`send_bundle_progressive` / `send_bundle_resumed` pair; Phase 46 wires
+them into the daemon's real contact loop so a transfer interrupted
+mid-flight resumes from storage instead of restarting from zero.
+
+Sender side (`dtn-daemon::exchange_v4_counted`):
+
+- every outbound bundle now crosses the link with
+  `send_bundle_progressive` at `DAEMON_SEGMENT_SIZE` (1300 bytes per
+  XFER_SEGMENT, per-segment acked, RFC 9174 section 5.2.2);
+- inbound bundles the peer pushes while a transfer is in flight are
+  buffered by the session layer (`Session::take_deferred_inbound`)
+  instead of being dropped;
+- when a transfer ends with `SessionError::PartialTransfer`, the
+  unacknowledged tail of the wire encoding is stored back into the
+  bundle store as a BPv7 reactive-fragment bundle
+  (`dtn-bpv7::Bundle::fragment_tail`, RFC 9171 section 4.2.1 style:
+  the payload block carries `[crc-type, [offset, total], tail,
+  [orig-creation-ts]]`), and the contact continues with the remaining
+  bundles instead of failing whole.
+
+Receiver side:
+
+- an inbound transfer that ends partway (peer terminated or the link
+  died) is retained by the daemon per peer EID
+  (`Session::take_incoming_partial` + the daemon's partial-prefix
+  store);
+- when a reactive fragment from that peer later continues the
+  retained prefix exactly (offset and total must match, the
+  reassembled bytes must decode as a complete bundle —
+  `dtn-bpv7::reassemble_from_prefix`), the original bundle is
+  reassembled and stored through the normal security filter.
+
+Honest scope: the original bundle stays queued under the epidemic
+policy, so the next contact may still resend it in full alongside the
+tail fragment (the receiver deduplicates); withholding the full
+transfer for a peer with a pending resume fragment is the remaining
+routing-policy decision. Fragment metadata rides in the fragment
+bundle's payload block, so fragment bundles are ordinary signed/
+verified bundles for BPSec and the store.

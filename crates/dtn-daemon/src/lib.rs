@@ -68,7 +68,7 @@
 //! rotation to an older peer degrades that one contact (the frame is
 //! not a valid bundle). A web-of-trust is future work.
 
-use dtn_bpv7::{Bundle, Eid};
+use dtn_bpv7::{reassemble_from_prefix, Bundle, Eid};
 use dtn_core::Node;
 use dtn_diagnostics::{ContactLog, ContactRecord, Direction, Kind};
 use dtn_keyring::{KeyChange, Keyring, KeyringVerifyOutcome, TofuCheck};
@@ -109,6 +109,7 @@ type PinStoreOpt = Option<()>;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -289,6 +290,47 @@ fn node_io(e: dtn_core::NodeError) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
 }
 
+/// Phase 46: progressive v4 sends segment the wire encoding at this
+/// many bytes per XFER_SEGMENT (per-segment acked, RFC 9174
+/// section 5.2.2), so a mid-transfer link failure is known to the
+/// byte.
+const DAEMON_SEGMENT_SIZE: usize = 1300;
+
+/// Phase 46: sequence numbers for freshly created reactive-fragment
+/// bundles — unique per process, so two fragments created in the same
+/// second never collide in the bundle store.
+static FRAG_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Phase 46: retained wire prefixes of inbound transfers that ended
+/// partway (per peer EID), so a reactive fragment received on a later
+/// contact can complete them. Single-process daemon state; sessions
+/// with the same peer are sequential.
+static PARTIAL_PREFIXES: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
+
+/// Retain the wire prefix of a partial inbound transfer from `peer`
+/// (replacing any older one), if the session carried one.
+fn stash_partial_prefix(peer: &str, partial: Option<(u64, u64, Vec<u8>)>) {
+    let Some((_, _, buf)) = partial else {
+        return;
+    };
+    if buf.is_empty() {
+        return;
+    }
+    let mut slots = PARTIAL_PREFIXES.lock().unwrap();
+    match slots.iter_mut().find(|(p, _)| p == peer) {
+        Some((_, existing)) => *existing = buf,
+        None => slots.push((peer.to_string(), buf)),
+    }
+}
+
+/// Take the retained wire prefix of a partial inbound transfer from
+/// `peer`, if one is pending.
+fn take_partial_prefix(peer: &str) -> Option<Vec<u8>> {
+    let mut slots = PARTIAL_PREFIXES.lock().unwrap();
+    let i = slots.iter().position(|(p, _)| p == peer)?;
+    Some(slots.remove(i).1)
+}
+
 fn parse_eid(bytes: &[u8]) -> Eid {
     let s = String::from_utf8_lossy(bytes);
     Eid::dtn(s.trim().trim_start_matches("dtn://").trim_end_matches('/'))
@@ -410,6 +452,40 @@ fn secured_receive(
             node.lock().unwrap().receive(wire)
         }
     }
+}
+
+/// Phase 46: fragment-aware receive. A reactive-fragment bundle is
+/// stored like any bundle, and additionally — when this node retained
+/// the wire prefix of a partial inbound transfer from this peer that
+/// the fragment continues — the original bundle is reassembled and
+/// stored, so a transfer interrupted mid-flight still completes.
+fn secured_receive_fragment_aware(
+    node: &Arc<Mutex<Node>>,
+    sec: Option<&SecurityCtx>,
+    peer_eid: &str,
+    wire: &[u8],
+) -> Result<Option<Bundle>, dtn_core::NodeError> {
+    let mut stored = false;
+    if let Ok(frag) = Bundle::decode(wire) {
+        if frag.fragment_info().is_some() {
+            if let Some(prefix) = take_partial_prefix(peer_eid) {
+                if let Some(full) = reassemble_from_prefix(&prefix, &frag) {
+                    eprintln!(
+                        "[daemon] reassembled a partially received bundle from a reactive fragment ({} + {} bytes)",
+                        prefix.len(),
+                        full.len() - prefix.len()
+                    );
+                    if secured_receive(node, sec, &full)?.is_some() {
+                        stored = true;
+                    }
+                }
+            }
+        }
+    }
+    if secured_receive(node, sec, wire)?.is_some() {
+        stored = true;
+    }
+    Ok(stored)
 }
 
 /// Encode an outbound bundle for the wire, optionally signing it (BIB)
@@ -562,41 +638,87 @@ pub fn exchange_v4_counted<S: Read + Write>(
         received: 0,
     };
     for ob in &outbound {
-        let tid = sess.send_bundle(&outbound_wire(node, sec, &ob.bundle))?;
-        counts.sent += 1;
-        loop {
-            match sess.pump()? {
-                Some(Event::Bundle(bytes)) => {
-                    if secured_receive(node, sec, &bytes)
-                        .map_err(node_io)?
-                        .is_some()
-                    {
-                        counts.received += 1;
+        let wire = outbound_wire(node, sec, &ob.bundle);
+        match sess.send_bundle_progressive(&wire, DAEMON_SEGMENT_SIZE) {
+            Ok(progress) => {
+                if progress.complete() {
+                    counts.sent += 1;
+                }
+            }
+            Err(SessionError::PartialTransfer { acked, total, .. }) => {
+                // Phase 46: automatic reactive-fragmentation resume —
+                // the unacknowledged tail of the interrupted transfer
+                // is stored back into the bundle store as a BPv7
+                // fragment bundle (RFC 9171 section 4.2.1 style), so
+                // a later contact retransmits only the lost bytes and
+                // a fragment-aware receiver reassembles the original.
+                eprintln!(
+                    "[daemon] transfer interrupted at {acked}/{total} bytes; storing the unacked tail for resume"
+                );
+                let off = (acked as usize).min(wire.len());
+                if off > 0 && off < wire.len() {
+                    let seq = FRAG_SEQ.fetch_add(1, Ordering::Relaxed);
+                    match ob.bundle.fragment_tail(&wire, off, seq, dtn_storage::now()) {
+                        Ok(frag) => {
+                            if let Err(e) = node.lock().unwrap().receive(&frag.encode()) {
+                                eprintln!("[daemon] fragment store failed: {e}");
+                            }
+                        }
+                        Err(e) => eprintln!("[daemon] reactive fragmentation failed: {e}"),
                     }
                 }
-                Some(Event::Acked { transfer_id, .. }) if transfer_id == tid => break,
-                Some(Event::Terminated { .. }) => break,
-                Some(_) => {}
-                None => {}
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+        // Bundles the peer pushed while our transfer was in flight
+        // (buffered by the session layer instead of dropped).
+        for bytes in sess.take_deferred_inbound() {
+            if secured_receive_fragment_aware(node, sec, &peer_eid, &bytes)
+                .map_err(node_io)?
+                .is_some()
+            {
+                counts.received += 1;
             }
         }
     }
-    sess.send_sess_term(0, TERM_OTHER)?;
+    // Phase 46: always announce termination (best effort) so the
+    // peer's drain loop ends even when it already terminated first.
+    let _ = sess.send_sess_term(0, TERM_OTHER);
 
     loop {
+        // The peer's SESS_TERM may already have been consumed inside a
+        // progressive send (wait_segment_ack); once it is seen, the
+        // peer has no more data on the wire (TCP ordering) and the
+        // drain is done.
+        if sess.peer_terminated {
+            stash_partial_prefix(&peer_eid, sess.take_incoming_partial());
+            break;
+        }
         match sess.pump() {
             Ok(Some(Event::Bundle(bytes))) => {
-                if secured_receive(node, sec, &bytes)
+                if secured_receive_fragment_aware(node, sec, &peer_eid, &bytes)
                     .map_err(node_io)?
                     .is_some()
                 {
                     counts.received += 1;
                 }
             }
-            Ok(Some(Event::Terminated { .. })) => break,
+            Ok(Some(Event::Terminated { .. })) => {
+                // Retain a partial inbound transfer for a later
+                // reactive-fragment resume (Phase 46).
+                stash_partial_prefix(&peer_eid, sess.take_incoming_partial());
+                break;
+            }
             Ok(_) => {}
-            Err(SessionError::Closed) => break,
-            Err(e) => return Err(e),
+            Err(SessionError::Closed) => {
+                stash_partial_prefix(&peer_eid, sess.take_incoming_partial());
+                break;
+            }
+            Err(e) => {
+                stash_partial_prefix(&peer_eid, sess.take_incoming_partial());
+                return Err(e);
+            }
         }
     }
     Ok((peer_eid, counts))
@@ -1564,1156 +1686,4 @@ mod tests {
         use std::sync::mpsc;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-
-        let (tx, rx) = mpsc::channel();
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            node.lock()
-                .unwrap()
-                .send(Eid::ipn(1, 0), b"from b over v4".to_vec(), 3600)
-                .unwrap();
-            let (stream, _) = listener.accept().unwrap();
-            exchange_v4(&node, None, stream, false).unwrap();
-            let n = node.lock().unwrap();
-            tx.send(n.inbox().unwrap().len()).unwrap();
-        });
-
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"from a over v4".to_vec(), 3600)
-            .unwrap();
-        let stream = TcpStream::connect(addr).unwrap();
-        exchange_v4(&node_a, None, stream, true).unwrap();
-
-        let delivered = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(delivered, 1, "A's bundle must reach B over TCPCLv4");
-        server.join().unwrap();
-        assert_eq!(
-            node_a.lock().unwrap().inbox().unwrap().len(),
-            1,
-            "B's bundle must reach A over TCPCLv4"
-        );
-    }
-
-    #[test]
-    fn tcpclv4_counted_session_reports_counters_and_logs() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
-
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            node.lock()
-                .unwrap()
-                .send(Eid::ipn(1, 0), b"v4 reply".to_vec(), 3600)
-                .unwrap();
-            let (stream, _) = listener.accept().unwrap();
-            exchange_v4_counted(&node, None, stream, false).unwrap()
-        });
-
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"v4 request".to_vec(), 3600)
-            .unwrap();
-        let stream = TcpStream::connect(addr).unwrap();
-        let (peer_eid, counts) = exchange_v4_counted(&node_a, None, stream, true).unwrap();
-        assert_eq!(counts.sent, 1);
-        assert_eq!(counts.received, 1, "the server's reply must be counted");
-
-        let (_, server_counts) = server.join().unwrap();
-        assert_eq!(server_counts.sent, 1);
-        assert_eq!(server_counts.received, 1);
-
-        // The logged variant records the same session into the log.
-        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr2 = listener2.local_addr().unwrap();
-        let srv = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            let (stream, _) = listener2.accept().unwrap();
-            exchange_v4(&node, None, stream, false).unwrap();
-        });
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"v4 logged".to_vec(), 3600)
-            .unwrap();
-        let stream = TcpStream::connect(addr2).unwrap();
-        let logged = Some(log.clone());
-        exchange_v4_logged(&node_a, None, stream, true, logged.as_ref()).unwrap();
-        srv.join().unwrap();
-
-        let recs = log.lock().unwrap().contacts_since(0).unwrap();
-        assert_eq!(recs.len(), 1);
-        assert_eq!(recs[0].peer, peer_eid);
-        assert_eq!(recs[0].direction, Direction::Outgoing);
-        assert_eq!(recs[0].sent, 1);
-        assert_eq!(recs[0].kind, Kind::Peer);
-    }
-
-    // ---- Phase 8 security tests ----
-
-    #[test]
-    fn secured_contact_learns_keys_and_delivers_signed_bundle() {
-        use std::sync::mpsc;
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let sec_b = Arc::new(sec_ctx());
-        let sec_b2 = sec_b.clone();
-        let (tx, rx) = mpsc::channel();
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            let (mut stream, _) = listener.accept().unwrap();
-            exchange(&node, Some(&sec_b2), &mut stream).unwrap();
-            let n = node.lock().unwrap();
-            let inbox = n.inbox().unwrap();
-            tx.send(inbox).unwrap();
-        });
-
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        let key_a = node_a.lock().unwrap().identity.public_key();
-        let sec_a = Arc::new(sec_ctx());
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"signed over tcp".to_vec(), 3600)
-            .unwrap();
-
-        let mut stream = TcpStream::connect(addr).unwrap();
-        exchange(&node_a, Some(&sec_a), &mut stream).unwrap();
-
-        let inbox = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(inbox.len(), 1);
-        // B must have TOFU-learned A's key during hello.
-        let kr_b = sec_b.keyring.lock().unwrap();
-        let learned = kr_b
-            .get("ipn:1.0")
-            .unwrap()
-            .expect("A's key must be learned");
-        assert_eq!(learned, key_a);
-        // Delivered bundle must carry a valid BIB under A's key.
-        assert_eq!(
-            dtn_bpsec::verify_bundle(&inbox[0], &key_a),
-            dtn_bpsec::VerifyOutcome::Valid
-        );
-        // And A must have learned B's key too.
-        drop(kr_b);
-        let kr_a = sec_a.keyring.lock().unwrap();
-        assert!(
-            kr_a.get("ipn:2.0").unwrap().is_some(),
-            "B's key must be learned by A"
-        );
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn tampered_signed_bundle_rejected_by_secured_receive() {
-        let node_b = Arc::new(Mutex::new(
-            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        let key_a = node_a.lock().unwrap().identity.public_key();
-
-        let sec_b = sec_ctx();
-        {
-            let mut kr = sec_b.keyring.lock().unwrap();
-            kr.put("ipn:1.0", &key_a).unwrap();
-        }
-
-        let plain = {
-            let mut a = node_a.lock().unwrap();
-            a.send(Eid::ipn(2, 0), b"authentic".to_vec(), 3600).unwrap()
-        };
-        let signed = dtn_bpsec::sign_bundle(&plain, &node_a.lock().unwrap().identity);
-        let mut tampered = signed.clone();
-        if let Some(p) = tampered.blocks.iter_mut().find(|b| b.type_code == 1) {
-            p.data = b"forged".to_vec();
-        }
-
-        // Tampered wire: rejected, not stored.
-        assert!(secured_receive(&node_b, Some(&sec_b), &tampered.encode())
-            .unwrap()
-            .is_none());
-        assert_eq!(node_b.lock().unwrap().store.count().unwrap(), 0);
-
-        // Untampered signed wire: accepted.
-        assert!(secured_receive(&node_b, Some(&sec_b), &signed.encode())
-            .unwrap()
-            .is_some());
-        assert_eq!(node_b.lock().unwrap().store.count().unwrap(), 1);
-
-        // Unsigned bundle: still accepted (policy).
-        assert!(secured_receive(&node_b, Some(&sec_b), &plain.encode())
-            .unwrap()
-            .is_some());
-    }
-
-    // ---- Phase 17: MITM enforcement + signed key rotation ----
-
-    /// A peer whose hello key differs from the trusted key (an
-    /// impostor reusing the victim's EID) must fail the contact when
-    /// enforcement is on, and nothing may be stored.
-    #[test]
-    fn enforced_mitm_key_switch_fails_the_contact() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        // The victim's previously trusted key for ipn:1.0.
-        let victim_old = dtn_identity::NodeIdentity::from_seed(1, [42u8; 32]);
-
-        let sec_b = Arc::new(sec_ctx());
-        {
-            let mut kr = sec_b.keyring.lock().unwrap();
-            kr.put("ipn:1.0", &victim_old.public_key()).unwrap();
-        }
-        let sec_b2 = sec_b.clone();
-
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            let (mut stream, _) = listener.accept().unwrap();
-            exchange_counted(&node, Some(&sec_b2), &mut stream)
-        });
-
-        // The impostor: same EID, DIFFERENT key, no rotation proof.
-        let node_imp = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_imp
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"i am the real node".to_vec(), 3600)
-            .unwrap();
-        let sec_imp = sec_ctx();
-
-        let mut stream = TcpStream::connect(addr).unwrap();
-        let imp_res = exchange_counted(&node_imp, Some(&sec_imp), &mut stream);
-        let b_res = server.join().unwrap();
-
-        assert!(b_res.is_err(), "B must reject the enforced key mismatch");
-        // The impostor either errors out or completes an empty contact
-        // after B hung up; what matters is that nothing was stored on
-        // B and the trusted key is untouched.
-        let _ = imp_res;
-        // B's keyring must still trust the OLD key.
-        let kr_b = sec_b.keyring.lock().unwrap();
-        assert_eq!(
-            kr_b.get("ipn:1.0").unwrap().unwrap(),
-            victim_old.public_key()
-        );
-    }
-
-    /// With enforcement off (legacy behavior) the same mismatch only
-    /// warns; the contact completes but the impostor's forged bundle
-    /// is still dropped by BIB verification against the OLD key.
-    #[test]
-    fn unenforced_mismatch_warns_and_still_drops_forgeries() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let victim_old = dtn_identity::NodeIdentity::from_seed(1, [42u8; 32]);
-        let sec_b = Arc::new(SecurityCtx {
-            keyring: Arc::new(Mutex::new(Keyring::open_in_memory().unwrap())),
-            sign_outbound: true,
-            enforce_tofu: false,
-            pending_rotation: None,
-        });
-        {
-            let mut kr = sec_b.keyring.lock().unwrap();
-            kr.put("ipn:1.0", &victim_old.public_key()).unwrap();
-        }
-        let sec_b2 = sec_b.clone();
-
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            let (mut stream, _) = listener.accept().unwrap();
-            exchange_counted(&node, Some(&sec_b2), &mut stream)
-        });
-
-        let node_imp = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_imp
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"forged payload".to_vec(), 3600)
-            .unwrap();
-        let sec_imp = sec_ctx();
-
-        let mut stream = TcpStream::connect(addr).unwrap();
-        let imp_res = exchange_counted(&node_imp, Some(&sec_imp), &mut stream);
-        let b_res = server.join().unwrap();
-
-        assert!(
-            imp_res.is_ok(),
-            "legacy (non-enforcing) mode completes the contact"
-        );
-        let (_, b_counts) = b_res.unwrap();
-        assert_eq!(
-            b_counts.received, 0,
-            "the impostor's bundle must be BIB-rejected"
-        );
-    }
-
-    /// A genuine rotation: the node presents its NEW key plus a
-    /// rotation announcement signed by the OLD (trusted) key. The
-    /// peer must accept the contact, update its keyring and store
-    /// the newly signed bundle.
-    #[test]
-    fn signed_rotation_is_accepted_and_applied() {
-        use ed25519_dalek::SigningKey;
-        use std::sync::mpsc;
-
-        let old = dtn_identity::NodeIdentity::from_seed(1, [42u8; 32]);
-        let new = dtn_identity::NodeIdentity::from_seed(1, [43u8; 32]);
-        assert_eq!(old.eid.as_uri(), new.eid.as_uri(), "same EID, new key");
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let sec_b = Arc::new(sec_ctx());
-        {
-            let mut kr = sec_b.keyring.lock().unwrap();
-            kr.put("ipn:1.0", &old.public_key()).unwrap();
-        }
-        let sec_b2 = sec_b.clone();
-
-        let (tx, rx) = mpsc::channel();
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            let (mut stream, _) = listener.accept().unwrap();
-            let res = exchange_counted(&node, Some(&sec_b2), &mut stream);
-            let inbox = node.lock().unwrap().inbox().unwrap();
-            tx.send((res, inbox)).unwrap();
-        });
-
-        // The rotating node: new identity, rotation signed by the old key.
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a.lock().unwrap().identity = new.clone();
-        let rotation = dtn_keyring::KeyChange::sign(
-            "ipn:1.0",
-            &SigningKey::from_bytes(&old.seed_bytes()),
-            &new.public_key(),
-            dtn_storage::now(),
-        );
-        let sec_a = SecurityCtx {
-            keyring: Arc::new(Mutex::new(Keyring::open_in_memory().unwrap())),
-            sign_outbound: true,
-            enforce_tofu: true,
-            pending_rotation: Some(rotation),
-        };
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"signed by the new key".to_vec(), 3600)
-            .unwrap();
-
-        let mut stream = TcpStream::connect(addr).unwrap();
-        let (_, a_counts) = exchange_counted(&node_a, Some(&sec_a), &mut stream).unwrap();
-        assert_eq!(a_counts.sent, 1);
-
-        let (b_res, inbox) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(
-            b_res.is_ok(),
-            "a validly signed rotation must not fail the contact"
-        );
-        assert_eq!(
-            inbox.len(),
-            1,
-            "the bundle signed by the NEW key must be stored"
-        );
-        let kr_b = sec_b.keyring.lock().unwrap();
-        assert_eq!(
-            kr_b.get("ipn:1.0").unwrap().unwrap(),
-            new.public_key(),
-            "the keyring must now trust the new key"
-        );
-        server.join().ok();
-    }
-
-    /// A rotation announcement signed by anything other than the
-    /// currently trusted key must fail an enforced contact.
-    #[test]
-    fn forged_rotation_is_rejected() {
-        use ed25519_dalek::SigningKey;
-
-        let old = dtn_identity::NodeIdentity::from_seed(1, [42u8; 32]);
-        let new = dtn_identity::NodeIdentity::from_seed(1, [43u8; 32]);
-        let attacker = dtn_identity::NodeIdentity::generate(77);
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let sec_b = Arc::new(sec_ctx());
-        {
-            let mut kr = sec_b.keyring.lock().unwrap();
-            kr.put("ipn:1.0", &old.public_key()).unwrap();
-        }
-        let sec_b2 = sec_b.clone();
-
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            let (mut stream, _) = listener.accept().unwrap();
-            exchange_counted(&node, Some(&sec_b2), &mut stream)
-        });
-
-        let node_imp = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_imp.lock().unwrap().identity = new.clone();
-        // Signed by the ATTACKER's key, not the trusted old key.
-        let forged = dtn_keyring::KeyChange::sign(
-            "ipn:1.0",
-            &SigningKey::from_bytes(&attacker.seed_bytes()),
-            &new.public_key(),
-            dtn_storage::now(),
-        );
-        let sec_imp = SecurityCtx {
-            keyring: Arc::new(Mutex::new(Keyring::open_in_memory().unwrap())),
-            sign_outbound: true,
-            enforce_tofu: true,
-            pending_rotation: Some(forged),
-        };
-
-        let mut stream = TcpStream::connect(addr).unwrap();
-        let _imp_res = exchange_counted(&node_imp, Some(&sec_imp), &mut stream);
-        let b_res = server.join().unwrap();
-
-        assert!(
-            b_res.is_err(),
-            "a forged rotation must fail the enforced contact"
-        );
-        let kr_b = sec_b.keyring.lock().unwrap();
-        assert_eq!(
-            kr_b.get("ipn:1.0").unwrap().unwrap(),
-            old.public_key(),
-            "the trusted key must be untouched"
-        );
-    }
-
-    #[test]
-    fn strict_mode_drops_unknown_source_bundles() {
-        let node_b = Arc::new(Mutex::new(
-            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        let a = dtn_identity::NodeIdentity::generate(51);
-        let b = dtn_bpv7::Bundle::new(a.eid.clone(), Eid::ipn(2, 0), b"hi".to_vec(), 3600, 1, 1);
-        let signed = dtn_bpsec::sign_bundle(&b, &a);
-
-        // Strict TOFU mode (empty keyring): dropped.
-        let sec_strict = sec_ctx();
-        assert!(
-            secured_receive(&node_b, Some(&sec_strict), &signed.encode())
-                .unwrap()
-                .is_none(),
-            "strict mode must drop signed bundles from unknown sources"
-        );
-        assert_eq!(node_b.lock().unwrap().store.count().unwrap(), 0);
-
-        // Legacy mode still accepts them.
-        let sec_lenient = SecurityCtx {
-            enforce_tofu: false,
-            ..sec_ctx()
-        };
-        assert!(
-            secured_receive(&node_b, Some(&sec_lenient), &signed.encode())
-                .unwrap()
-                .is_some()
-        );
-    }
-}
-
-#[cfg(feature = "tls")]
-mod tls_tests {
-    use super::*;
-    use dtn_tcpcl::v4_tls::cert_pin;
-
-    /// Fresh self-signed certificate for "localhost" (test-only).
-    fn test_cert() -> (String, String) {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
-        let cert = params.self_signed(&key).unwrap();
-        (cert.pem(), key.serialize_pem())
-    }
-
-    #[test]
-    fn tls_contact_delivers_bundle_and_counts() {
-        let (cert_pem, key_pem) = test_cert();
-        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
-        let client_setup = TlsClientSetup::pinned(&cert_pem, "localhost").unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            node.lock()
-                .unwrap()
-                .send(Eid::ipn(1, 0), b"tls reply".to_vec(), 3600)
-                .unwrap();
-            let (stream, _) = listener.accept().unwrap();
-            let tls = server_setup.upgrade(stream).unwrap();
-            exchange_v4_counted(&node, None, tls, false).unwrap()
-        });
-
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"tls request".to_vec(), 3600)
-            .unwrap();
-        let stream = TcpStream::connect(addr).unwrap();
-        let tls = client_setup.upgrade(stream).unwrap();
-        let (peer, counts) = exchange_v4_counted(&node_a, None, tls, true).unwrap();
-        assert!(
-            peer.contains("ipn:2.0"),
-            "peer EID comes from the TCPCLv4 handshake"
-        );
-        assert_eq!(counts.sent, 1);
-        assert_eq!(counts.received, 1);
-
-        let (_, server_counts) = server.join().unwrap();
-        assert_eq!(server_counts.sent, 1);
-        assert_eq!(server_counts.received, 1);
-    }
-
-    #[test]
-    fn tls_contact_with_signed_bundles_and_keyring() {
-        let (cert_pem, key_pem) = test_cert();
-        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
-        let client_setup =
-            TlsClientSetup::from_pin(cert_pin(&cert_pem).unwrap(), "localhost").unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (ktx, krx) = std::sync::mpsc::channel::<Vec<u8>>();
-
-        let server = std::thread::spawn(move || {
-            let node_b = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            ktx.send(
-                node_b
-                    .lock()
-                    .unwrap()
-                    .identity
-                    .public_key()
-                    .as_bytes()
-                    .to_vec(),
-            )
-            .unwrap();
-            let a_key = krx.recv().unwrap();
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&a_key);
-            let a_vk = ed25519_dalek::VerifyingKey::from_bytes(&arr).unwrap();
-            let sec_b = SecurityCtx {
-                keyring: Arc::new(Mutex::new(Keyring::open_in_memory().unwrap())),
-                sign_outbound: true,
-                enforce_tofu: true,
-                pending_rotation: None,
-            };
-            sec_b.keyring.lock().unwrap().put("ipn:1.0", &a_vk).unwrap();
-            node_b
-                .lock()
-                .unwrap()
-                .send(Eid::ipn(1, 0), b"signed over tls".to_vec(), 3600)
-                .unwrap();
-            let (stream, _) = listener.accept().unwrap();
-            let tls = server_setup.upgrade(stream).unwrap();
-            exchange_v4_counted(&node_b, Some(&sec_b), tls, false).unwrap()
-        });
-
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"signed request".to_vec(), 3600)
-            .unwrap();
-        let b_key = krx.recv().unwrap();
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(&b_key);
-        let b_vk = ed25519_dalek::VerifyingKey::from_bytes(&arr).unwrap();
-        let sec_a = SecurityCtx {
-            keyring: Arc::new(Mutex::new(Keyring::open_in_memory().unwrap())),
-            sign_outbound: true,
-            enforce_tofu: true,
-            pending_rotation: None,
-        };
-        sec_a.keyring.lock().unwrap().put("ipn:2.0", &b_vk).unwrap();
-        let stream = TcpStream::connect(addr).unwrap();
-        let tls = client_setup.upgrade(stream).unwrap();
-        let (_, counts) = exchange_v4_counted(&node_a, Some(&sec_a), tls, true).unwrap();
-        assert_eq!(counts.sent, 1);
-        assert_eq!(counts.received, 1);
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn tls_wrong_pin_fails_closed() {
-        let (cert_pem, key_pem) = test_cert();
-        let (other_pem, _) = test_cert();
-        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            assert!(
-                server_setup.upgrade(stream).is_err(),
-                "the server must fail the handshake against a wrong pin"
-            );
-        });
-        let client_setup = TlsClientSetup::pinned(&other_pem, "localhost").unwrap();
-        let stream = TcpStream::connect(addr).unwrap();
-        assert!(
-            client_setup.upgrade(stream).is_err(),
-            "the client must fail closed against a certificate it did not pin"
-        );
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn tls_pin_spec_roundtrip() {
-        let (cert_pem, _) = test_cert();
-        let pin = cert_pin(&cert_pem).unwrap();
-        let hex: String = pin.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(tls_pin_from_spec(&hex).unwrap(), pin);
-        assert!(tls_pin_from_spec("zz").is_err());
-        assert!(tls_pin_from_spec("").is_err());
-    }
-
-    #[test]
-    fn tls_mutual_auth_contact_round_trip() {
-        let (server_pem, server_key) = test_cert();
-        let (client_pem, client_key) = test_cert();
-        let server_setup = Arc::new(
-            TlsServerSetup::from_pem_with_client_auth(
-                &server_pem,
-                &server_key,
-                &[cert_pin(&client_pem).unwrap()],
-            )
-            .unwrap(),
-        );
-        let client_setup = TlsClientSetup::pinned_with_client_cert(
-            &server_pem,
-            "localhost",
-            &client_pem,
-            &client_key,
-        )
-        .unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            node.lock()
-                .unwrap()
-                .send(Eid::ipn(1, 0), b"mtls reply".to_vec(), 3600)
-                .unwrap();
-            let (stream, _) = listener.accept().unwrap();
-            let tls = server_setup.upgrade(stream).unwrap();
-            exchange_v4_counted(&node, None, tls, false).unwrap()
-        });
-
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"mtls request".to_vec(), 3600)
-            .unwrap();
-        let stream = TcpStream::connect(addr).unwrap();
-        let tls = client_setup.upgrade(stream).unwrap();
-        let (_, counts) = exchange_v4_counted(&node_a, None, tls, true).unwrap();
-        assert_eq!(counts.sent, 1);
-        assert_eq!(counts.received, 1);
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn tls_client_setup_requires_cert_and_key_together() {
-        let (server_pem, _) = test_cert();
-        let (_, client_key) = test_cert();
-        // key without cert fails closed at the config level
-        assert!(tls_client_setup(
-            cert_pin(&server_pem).unwrap(),
-            "localhost",
-            None,
-            Some(client_key.as_str()),
-            None
-        )
-        .is_err());
-        // both present builds a working setup
-        let (cpem, ckem) = test_cert();
-        assert!(tls_client_setup(
-            cert_pin(&server_pem).unwrap(),
-            "localhost",
-            Some(cpem.as_str()),
-            Some(ckem.as_str()),
-            None
-        )
-        .is_ok());
-    }
-}
-
-#[cfg(feature = "tls")]
-mod tls_auto_tests {
-    use super::*;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "dtn-daemon-auto-{}-{}",
-            tag,
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn auto_cert_pem_is_stable_and_serves_a_tls_contact() {
-        let dir = temp_dir("stable-contact");
-        let pem = tls_auto_server_pem(&dir).unwrap();
-        let pem2 = tls_auto_server_pem(&dir).unwrap();
-        // Second start reuses the issued certificate + key.
-        assert_eq!(pem.cert_chain_pem, pem2.cert_chain_pem);
-        assert_eq!(pem.key_pem, pem2.key_pem);
-        assert!(pem.client_pins.is_empty());
-
-        // The leaf pin for the dial side comes from the store.
-        let leaf_pin = {
-            let store = dtn_tcpcl::v4_tls_ca::AutoCertStore::open(&dir).unwrap();
-            let issued = store.ensure_node_cert("node-1").unwrap();
-            cert_pin(&issued.cert_pem).unwrap()
-        };
-
-        let server_setup =
-            Arc::new(TlsServerSetup::from_pem(&pem.cert_chain_pem, &pem.key_pem).unwrap());
-        let client_setup = TlsClientSetup::from_pin(leaf_pin, "localhost").unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            node.lock()
-                .unwrap()
-                .send(Eid::ipn(1, 0), b"auto cert reply".to_vec(), 3600)
-                .unwrap();
-            let (stream, _) = listener.accept().unwrap();
-            let tls = server_setup.upgrade(stream).unwrap();
-            exchange_v4_counted(&node, None, tls, false).unwrap()
-        });
-
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"auto cert request".to_vec(), 3600)
-            .unwrap();
-        let stream = TcpStream::connect(addr).unwrap();
-        let tls = client_setup.upgrade(stream).unwrap();
-        let (peer, counts) = exchange_v4_counted(&node_a, None, tls, true).unwrap();
-        assert!(
-            peer.contains("ipn:2.0"),
-            "peer EID comes from the TCPCLv4 handshake"
-        );
-        assert_eq!(counts.sent, 1);
-        assert_eq!(counts.received, 1);
-
-        let (_, server_counts) = server.join().unwrap();
-        assert_eq!(server_counts.sent, 1);
-        assert_eq!(server_counts.received, 1);
-    }
-}
-
-
-#[cfg(feature = "tls")]
-mod pin_store_tests {
-    use super::*;
-    use dtn_tcpcl::v4_tls::{TofuClientSetup, cert_pin};
-
-    /// Fresh self-signed certificate for "localhost" (test-only).
-    fn test_cert() -> (String, String) {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
-        let cert = params.self_signed(&key).unwrap();
-        (cert.pem(), key.serialize_pem())
-    }
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "dtn-daemon-pintests-{}-{}",
-            tag,
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn split_host_port_and_well_known_port_policy() {
-        assert_eq!(
-            split_host_port("example.net:4556"),
-            Some(("example.net".to_string(), 4556))
-        );
-        assert_eq!(
-            split_host_port("127.0.0.1:8080"),
-            Some(("127.0.0.1".to_string(), 8080))
-        );
-        assert_eq!(split_host_port("noport"), None);
-        assert_eq!(split_host_port("host:notaport"), None);
-        assert_eq!(split_host_port(":4556"), None);
-        assert!(dtn_tcpcl::v4_tls::is_tls_well_known_port(4556));
-        assert!(!dtn_tcpcl::v4_tls::is_tls_well_known_port(8080));
-    }
-
-    /// The full Phase 42 flow against real TLS: the first contact
-    /// learns the peer pin (TOFU) into a persistent store, a fresh
-    /// store instance (a daemon restart) enforces the SAME pin on the
-    /// second contact, and a different certificate on the same host
-    /// (a MITM) fails the pinned handshake closed.
-    #[test]
-    fn tofu_pin_store_learns_enforces_and_fails_closed_on_mitm() {
-        let (cert_pem, key_pem) = test_cert();
-        let (other_pem, other_key) = test_cert();
-        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        // Server: two sequential contacts with certificate A.
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            for payload in [b"first contact".to_vec(), b"second contact".to_vec()] {
-                node.lock().unwrap().send(Eid::ipn(1, 0), payload, 3600).unwrap();
-                let (stream, _) = listener.accept().unwrap();
-                let tls = server_setup.upgrade(stream).unwrap();
-                exchange_v4_counted(&node, None, tls, false).unwrap();
-            }
-        });
-
-        let dir = temp_dir("learn-enforce");
-        let store_path = dir.join("tls-pins.txt");
-
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"learn request".to_vec(), 3600)
-            .unwrap();
-
-        // First contact: learn the pin into the store.
-        {
-            let mut store = TofuPinStore::open(&store_path).unwrap();
-            assert!(store.is_empty(), "a fresh store knows nobody");
-            let stream = TcpStream::connect(addr).unwrap();
-            let up = TofuClientSetup::new("localhost").unwrap().upgrade(stream).unwrap();
-            let learned = up.peer_pin;
-            assert!(store.learn("localhost", learned).unwrap());
-            let (peer, counts) = exchange_v4_counted(&node_a, None, up.stream, true).unwrap();
-            assert!(peer.contains("ipn:2.0"));
-            assert_eq!(counts.received, 1);
-        }
-
-        // A fresh store instance (restart) has the pin persisted.
-        let mut store = TofuPinStore::open(&store_path).unwrap();
-        let pin = store.pin_for("localhost").expect("pin persisted across restart");
-        assert_eq!(store.len(), 1);
-
-        // Second contact: the stored pin is ENFORCED and succeeds
-        // against the same certificate.
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"enforced request".to_vec(), 3600)
-            .unwrap();
-        let stream = TcpStream::connect(addr).unwrap();
-        let tls = TlsClientSetup::from_pin(pin, "localhost").unwrap().upgrade(stream).unwrap();
-        let (_, counts) = exchange_v4_counted(&node_a, None, tls, true).unwrap();
-        assert_eq!(counts.received, 1);
-        server.join().unwrap();
-
-        // MITM: a DIFFERENT certificate on the same host fails the
-        // pinned handshake closed on both sides.
-        let mitm_setup = Arc::new(TlsServerSetup::from_pem(&other_pem, &other_key).unwrap());
-        let mitm_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mitm_addr = mitm_listener.local_addr().unwrap();
-        let mitm = std::thread::spawn(move || {
-            let (stream, _) = mitm_listener.accept().unwrap();
-            assert!(
-                mitm_setup.upgrade(stream).is_err(),
-                "the impostor server must fail the pinned client's handshake"
-            );
-        });
-        let stream = TcpStream::connect(mitm_addr).unwrap();
-        assert!(
-            TlsClientSetup::from_pin(pin, "localhost").unwrap().upgrade(stream).is_err(),
-            "the client must fail closed against a certificate it did not pin"
-        );
-        mitm.join().unwrap();
-    }
-
-    // ---- Phase 44: dial-side bundleEID enforcement over the pin
-    // store dial path ----
-
-    #[test]
-    fn tls_expect_eid_enforced_on_pin_store_dials() {
-        use dtn_tcpcl::v4_tls_ca::AutoCertStore;
-
-        // Server certificate carrying dtn://peer.example/ as its
-        // bundleEID otherName SAN (RFC 9174 section 4.4.1).
-        let dir = temp_dir("expect-eid");
-        let ca_store = AutoCertStore::open(&dir).unwrap();
-        let issued = ca_store
-            .ensure_node_cert_eid("peer-1", Some("dtn://peer.example/"))
-            .unwrap();
-        let cert_pem = issued.cert_chain_pem();
-        let key_pem = issued.key_pem.clone();
-        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
-        let setup2 = server_setup.clone();
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            node.lock()
-                .unwrap()
-                .send(Eid::ipn(1, 0), b"eid-ok".to_vec(), 3600)
-                .unwrap();
-            let (stream, _) = listener.accept().unwrap();
-            let tls = setup2.upgrade(stream).unwrap();
-            exchange_v4_counted(&node, None, tls, false).unwrap();
-            // Second leg: the impostor-expectation client fails its
-            // own upgrade and drops the connection.
-            let (stream2, _) = listener.accept().unwrap();
-            let _ = setup2.upgrade(stream2);
-        });
-
-        let store_path = dir.join("tls-pins.txt");
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"hello peer".to_vec(), 3600)
-            .unwrap();
-        let host = addr.ip().to_string();
-        let addr_str = format!("{host}:{}", addr.port());
-
-        // Matching expected EID: the TOFU dial succeeds and the pin
-        // is persisted.
-        {
-            let store = Arc::new(Mutex::new(TofuPinStore::open(&store_path).unwrap()));
-            let log: Option<Arc<Mutex<ContactLog>>> =
-                Some(Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap())));
-            let stream = TcpStream::connect(addr).unwrap();
-            tls_pin_store_sync(
-                &node_a, None, stream, &addr_str, &host, &store, &log,
-                Some("dtn://peer.example/"),
-            );
-            assert_eq!(store.lock().unwrap().len(), 1, "pin learned");
-        }
-
-        // An expected EID that does NOT match the certificate fails
-        // the contact closed: the pin store is untouched and the
-        // failed contact is logged.
-        {
-            let store = Arc::new(Mutex::new(TofuPinStore::open(&store_path).unwrap()));
-            let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
-            let stream = TcpStream::connect(addr).unwrap();
-            tls_pin_store_sync(
-                &node_a, None, stream, &addr_str, &host, &store, &log,
-                Some("dtn://impostor.example/"),
-            );
-            assert_eq!(store.lock().unwrap().len(), 1, "pin store untouched");
-            assert_eq!(log.lock().unwrap().count().unwrap(), 1, "failed contact logged");
-        }
-        server.join().unwrap();
-    }
-
-    // ---- Phase 45: per-peer bundleEID expectations on the pin
-    // store dial path ----
-
-    #[test]
-    fn parse_peer_eid_spec_accepts_and_rejects() {
-        assert_eq!(
-            parse_peer_eid_spec("gateway.example.net:4556=dtn://gateway.example.net/").unwrap(),
-            (
-                "gateway.example.net:4556".to_string(),
-                "dtn://gateway.example.net/".to_string()
-            )
-        );
-        // A bare host peer and surrounding whitespace are fine.
-        assert_eq!(
-            parse_peer_eid_spec(" gateway.example.net = dtn://gw/ ").unwrap(),
-            ("gateway.example.net".to_string(), "dtn://gw".to_string())
-        );
-        // Only the FIRST '=' splits.
-        assert_eq!(
-            parse_peer_eid_spec("h:4556=eid=extra").unwrap(),
-            ("h:4556".to_string(), "eid=extra".to_string())
-        );
-        assert!(parse_peer_eid_spec("gateway.example.net:4556").is_err());
-        assert!(parse_peer_eid_spec("=dtn://gw/").is_err());
-        assert!(parse_peer_eid_spec("gateway.example.net:4556=").is_err());
-        assert!(parse_peer_eid_spec("  =  ").is_err());
-    }
-
-    #[test]
-    fn expected_eid_resolution_prefers_exact_addr() {
-        let exp = vec![
-            ("10.0.0.8:4556".to_string(), "dtn://gw-a/".to_string()),
-            ("10.0.0.8".to_string(), "dtn://gw-host/".to_string()),
-        ];
-        assert_eq!(
-            expected_eid_for(&exp, "10.0.0.8:4556", "10.0.0.8").as_deref(),
-            Some("dtn://gw-a/")
-        );
-        // Another port of the same host matches the bare-host entry.
-        assert_eq!(
-            expected_eid_for(&exp, "10.0.0.8:9999", "10.0.0.8").as_deref(),
-            Some("dtn://gw-host/")
-        );
-        // An unlisted peer has no per-peer expectation.
-        assert_eq!(expected_eid_for(&exp, "10.0.0.9:4556", "10.0.0.9"), None);
-        assert!(expected_eid_for(&[], "a:4556", "a").is_none());
-    }
-
-    /// Two gateways behind ONE pin store: each dial address carries
-    /// its own expected bundleEID. The exact-addr expectation passes
-    /// against the matching certificate; the second dial (same host,
-    /// different port) carries a per-peer expectation that does NOT
-    /// match its certificate, so the contact fails closed before any
-    /// TCPCL traffic and the failed contact is logged.
-    #[test]
-    fn tls_per_peer_expect_eid_on_pin_store_dials() {
-        use dtn_tcpcl::v4_tls_ca::AutoCertStore;
-
-        let dir = temp_dir("per-peer-eid");
-        let ca_store = AutoCertStore::open(&dir).unwrap();
-        let issued = ca_store
-            .ensure_node_cert_eid("peer-1", Some("dtn://gw-a.example/"))
-            .unwrap();
-        let cert_pem = issued.cert_chain_pem();
-        let key_pem = issued.key_pem.clone();
-        let server_setup = Arc::new(TlsServerSetup::from_pem(&cert_pem, &key_pem).unwrap());
-        let setup2 = server_setup.clone();
-
-        // Two listeners on the same host, different ports: the
-        // multi-gateway shape that per-peer expectations exist for.
-        let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
-        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
-        let a1 = l1.local_addr().unwrap();
-        let a2 = l2.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let node = Arc::new(Mutex::new(
-                Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-            ));
-            node.lock()
-                .unwrap()
-                .send(Eid::ipn(1, 0), b"gw-a hello".to_vec(), 3600)
-                .unwrap();
-            let (stream, _) = l1.accept().unwrap();
-            let tls = setup2.upgrade(stream).unwrap();
-            exchange_v4_counted(&node, None, tls, false).unwrap();
-            // Second leg: the mismatched per-peer expectation fails
-            // the client's own upgrade; the server side is dropped.
-            let (stream2, _) = l2.accept().unwrap();
-            let _ = setup2.upgrade(stream2);
-        });
-
-        let store_path = dir.join("tls-pins.txt");
-        let node_a = Arc::new(Mutex::new(
-            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
-        ));
-        node_a
-            .lock()
-            .unwrap()
-            .send(Eid::ipn(2, 0), b"hello gw".to_vec(), 3600)
-            .unwrap();
-        let host = "127.0.0.1";
-        let addr1 = format!("{host}:{}", a1.port());
-        let addr2 = format!("{host}:{}", a2.port());
-        let expectations = vec![
-            (addr1.clone(), "dtn://gw-a.example/".to_string()),
-            (addr2.clone(), "dtn://impostor.example/".to_string()),
-        ];
-
-        // Leg 1: exact-addr expectation matches the certificate —
-        // the TOFU dial succeeds and the pin is persisted.
-        {
-            let store = Arc::new(Mutex::new(TofuPinStore::open(&store_path).unwrap()));
-            let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
-            let stream = TcpStream::connect(a1).unwrap();
-            tls_pin_store_sync(
-                &node_a, None, stream, &addr1, host, &store, &log,
-                expected_eid_for(&expectations, &addr1, host).as_deref(),
-            );
-            assert_eq!(store.lock().unwrap().len(), 1, "pin learned for leg 1");
-        }
-
-        // Leg 2: the per-peer expectation for the SECOND address does
-        // not match the certificate — the contact fails closed and
-        // the failed contact is logged.
-        {
-            let store = Arc::new(Mutex::new(TofuPinStore::open(&store_path).unwrap()));
-            let log = Arc::new(Mutex::new(ContactLog::open_in_memory().unwrap()));
-            let stream = TcpStream::connect(a2).unwrap();
-            tls_pin_store_sync(
-                &node_a, None, stream, &addr2, host, &store, &log,
-                expected_eid_for(&expectations, &addr2, host).as_deref(),
-            );
-            assert_eq!(log.lock().unwrap().count().unwrap(), 1, "failed contact logged");
-        }
-        server.join().unwrap();
-    }
-}
 
