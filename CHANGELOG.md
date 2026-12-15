@@ -1,3 +1,26 @@
+## 0.46.0 (2026-12-15)
+
+Phase 47 — fragment-aware epidemic suppression: a peer with a pending
+resume fragment is no longer offered the full original alongside it.
+
+- dtn-daemon: when a transfer to a peer is interrupted and its unacked
+  tail is stored as a reactive fragment (Phase 46), the original
+  bundle identity is recorded in a per-peer pending-resume registry.
+  On later contacts with that peer, `exchange_v4_counted` withholds
+  whole bundles whose identity has a pending resume fragment
+  (`suppress_withheld_originals`) and offers only the tail fragment,
+  which the fragment-aware receiver reassembles into the original.
+- The pending entry is cleared when the fragment transfer completes
+  (matched through `FragmentInfo::orig_ts`, so the receiver-side
+  fragment names the original) and when the full original gets through
+  anyway (resume obsolete). Entries are peer-keyed, so suppression
+  never affects other peers, and fragment bundles themselves are never
+  withheld.
+- Tests: registry keying by peer/original with dedup, suppression
+  round trip over a hand-built epidemic selection (original withheld,
+  fragment offered, cleared via the fragment), and a store-level
+  `select_outbound` + suppression round trip over real bundles.
+
 ## 0.45.0 (2026-12-14)
 
 Phase 46 — automatic reactive-fragmentation resume: a v4 transfer

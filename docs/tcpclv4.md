@@ -465,8 +465,46 @@ Receiver side:
 
 Honest scope: the original bundle stays queued under the epidemic
 policy, so the next contact may still resend it in full alongside the
-tail fragment (the receiver deduplicates); withholding the full
-transfer for a peer with a pending resume fragment is the remaining
-routing-policy decision. Fragment metadata rides in the fragment
+tail fragment (the receiver deduplicates); Phase 47 below withholds the full transfer for a peer with a pending resume fragment. Fragment metadata rides in the fragment
 bundle's payload block, so fragment bundles are ordinary signed/
 verified bundles for BPSec and the store.
+
+
+## Fragment-aware epidemic suppression (Phase 47)
+
+Phase 46 left one inefficiency open: under plain epidemic, a later
+contact with a peer that has a pending resume fragment is still
+offered BOTH the tail fragment and the full original (correct, but the
+receiver already holds the wire prefix and reassembles from the
+fragment alone).
+
+Sender side (`dtn-daemon::exchange_v4_counted`):
+
+- when a transfer is interrupted and its unacked tail is stored as a
+  reactive fragment, the original bundle's identity (source EID +
+  creation timestamp) is recorded in a per-peer pending-resume
+  registry;
+- on every later contact with that peer, `suppress_withheld_originals`
+  filters the epidemic selection: whole bundles whose identity has a
+  pending resume fragment are withheld and logged, only the tail
+  fragment crosses the link, and the fragment-aware receiver
+  reassembles the original from its retained prefix;
+- fragment bundles themselves are never withheld — they are what
+  completes the transfer.
+
+Clearing the suppression:
+
+- the fragment transfer completing clears the entry (the fragment's
+  `FragmentInfo::orig_ts` names the original, so either side of the
+  record/clear pair resolves the same identity);
+- the full original getting through anyway (a peer that never retained
+  a prefix, or an older implementation) also clears the entry, so the
+  resume is considered obsolete;
+- entries are peer-keyed: suppression for one contact never withholds
+  the bundle from other peers, and cross-contact duplication to OTHER
+  peers stays plain epidemic.
+
+Honest scope: the registry is in-process daemon state; restarting the
+daemon forgets pending entries and falls back to plain epidemic
+(correct, only wasteful). The gateway and federation sweep paths do
+not suppress yet (the roadmap's next item).

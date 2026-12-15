@@ -69,7 +69,7 @@
 //! not a valid bundle). A web-of-trust is future work.
 
 use dtn_bpv7::{reassemble_from_prefix, Bundle, Eid};
-use dtn_core::Node;
+use dtn_core::{Node, Outbound};
 use dtn_diagnostics::{ContactLog, ContactRecord, Direction, Kind};
 use dtn_keyring::{KeyChange, Keyring, KeyringVerifyOutcome, TofuCheck};
 use dtn_routing::Strategy;
@@ -329,6 +329,98 @@ fn take_partial_prefix(peer: &str) -> Option<Vec<u8>> {
     let mut slots = PARTIAL_PREFIXES.lock().unwrap();
     let i = slots.iter().position(|(p, _)| p == peer)?;
     Some(slots.remove(i).1)
+}
+
+/// Phase 47: pending resume fragments per peer. When a transfer to a
+/// peer is interrupted and its unacked tail is stored as a reactive
+/// fragment, the ORIGINAL bundle is recorded here so the epidemic
+/// policy withholds the full transfer on later contacts with that
+/// peer (the fragment completes it instead). Entries are cleared when
+/// the fragment transfer completes or when the full original gets
+/// through anyway, and are keyed by peer so they never suppress
+/// transfers to other peers.
+struct PendingResume {
+    peer: String,
+    /// Original bundle identity: source EID URI + creation timestamp —
+    /// exactly what a fragment's FragmentInfo::orig_ts names.
+    orig_source: String,
+    orig_ts: (u64, u64),
+}
+
+static PENDING_RESUMES: Mutex<Vec<PendingResume>> = Mutex::new(Vec::new());
+
+/// The original-bundle identity a bundle (whole or fragment) refers
+/// to: (source EID URI, creation timestamp). A fragment names the
+/// ORIGINAL's creation timestamp in its payload record and shares the
+/// original's source, so both map to the same key.
+fn original_key(bundle: &Bundle) -> (String, (u64, u64)) {
+    let ts = bundle
+        .fragment_info()
+        .map(|f| f.orig_ts)
+        .unwrap_or(bundle.primary.creation_ts);
+    (bundle.primary.source_node.as_uri(), ts)
+}
+
+/// Record that `original` has a pending resume fragment for `peer`
+/// (deduplicated).
+fn record_pending_resume(peer: &str, original: &Bundle) {
+    let (source, ts) = original_key(original);
+    let mut pend = PENDING_RESUMES.lock().unwrap();
+    if pend
+        .iter()
+        .any(|p| p.peer == peer && p.orig_source == source && p.orig_ts == ts)
+    {
+        return;
+    }
+    pend.push(PendingResume {
+        peer: peer.to_string(),
+        orig_source: source,
+        orig_ts: ts,
+    });
+}
+
+/// Clear the pending resume entry for `peer` and the original bundle
+/// identity (the fragment completed, or the full transfer succeeded).
+fn clear_pending_resume(peer: &str, bundle: &Bundle) {
+    let (source, ts) = original_key(bundle);
+    PENDING_RESUMES
+        .lock()
+        .unwrap()
+        .retain(|p| !(p.peer == peer && p.orig_source == source && p.orig_ts == ts));
+}
+
+fn has_pending_resume(peer: &str, bundle: &Bundle) -> bool {
+    let (source, ts) = original_key(bundle);
+    PENDING_RESUMES
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.peer == peer && p.orig_source == source && p.orig_ts == ts)
+}
+
+/// Phase 47: fragment-aware epidemic suppression. Whole bundles with
+/// a pending resume fragment for this peer are withheld (only the
+/// tail fragment is offered, which the fragment-aware receiver
+/// reassembles); fragment bundles themselves are never withheld.
+/// Returns the filtered selection and how many originals were
+/// withheld.
+fn suppress_withheld_originals<'a>(
+    peer: &str,
+    outbound: &'a [Outbound],
+) -> (Vec<&'a Outbound>, usize) {
+    let mut kept = Vec::new();
+    let mut withheld = 0;
+    for ob in outbound {
+        if ob.bundle.fragment_info().is_none() && has_pending_resume(peer, &ob.bundle) {
+            withheld += 1;
+            eprintln!(
+                "[daemon] withholding a full bundle for {peer}: a resume fragment is pending"
+            );
+        } else {
+            kept.push(ob);
+        }
+    }
+    (kept, withheld)
 }
 
 fn parse_eid(bytes: &[u8]) -> Eid {
@@ -637,12 +729,25 @@ pub fn exchange_v4_counted<S: Read + Write>(
         sent: 0,
         received: 0,
     };
+    // Phase 47: fragment-aware epidemic suppression — a full bundle
+    // with a pending resume fragment for this peer is withheld; the
+    // tail fragment completes the transfer instead.
+    let (outbound, withheld) = suppress_withheld_originals(&peer_eid, &outbound);
+    if withheld > 0 {
+        eprintln!(
+            "[daemon] {withheld} full bundle(s) withheld for {peer_eid}: resume fragment(s) pending"
+        );
+    }
     for ob in &outbound {
         let wire = outbound_wire(node, sec, &ob.bundle);
         match sess.send_bundle_progressive(&wire, DAEMON_SEGMENT_SIZE) {
             Ok(progress) => {
                 if progress.complete() {
                     counts.sent += 1;
+                    // Phase 47: the fragment completed the resume (or
+                    // the full original got through), so the original
+                    // is no longer withheld for this peer.
+                    clear_pending_resume(&peer_eid, &ob.bundle);
                 }
             }
             Err(SessionError::PartialTransfer { acked, total, .. }) => {
@@ -662,6 +767,11 @@ pub fn exchange_v4_counted<S: Read + Write>(
                         Ok(frag) => {
                             if let Err(e) = node.lock().unwrap().receive(&frag.encode()) {
                                 eprintln!("[daemon] fragment store failed: {e}");
+                            } else {
+                                // Phase 47: withhold the full original
+                                // for this peer until the fragment
+                                // completes the transfer.
+                                record_pending_resume(&peer_eid, &ob.bundle);
                             }
                         }
                         Err(e) => eprintln!("[daemon] reactive fragmentation failed: {e}"),
@@ -2931,6 +3041,123 @@ mod pin_store_tests {
             Bundle::decode(&stored[0].data).unwrap().payload().unwrap(),
             payload.as_slice()
         );
+    }
+
+    #[test]
+    fn pending_resume_registry_keys_by_peer_and_original() {
+        let original = Bundle::new(
+            Eid::dtn("origin"),
+            Eid::ipn(3, 0),
+            b"resume payload".to_vec(),
+            3600,
+            9,
+            dtn_storage::now(),
+        );
+        let other = Bundle::new(
+            Eid::dtn("origin"),
+            Eid::ipn(3, 0),
+            b"other payload".to_vec(),
+            3600,
+            10,
+            dtn_storage::now(),
+        );
+        let peer = "dtn://suppress-peer-a";
+        assert!(!has_pending_resume(peer, &original));
+        record_pending_resume(peer, &original);
+        record_pending_resume(peer, &original); // deduplicated
+        assert!(has_pending_resume(peer, &original));
+        // A different peer and a different original are unaffected.
+        assert!(!has_pending_resume("dtn://suppress-peer-b", &original));
+        assert!(!has_pending_resume(peer, &other));
+        clear_pending_resume(peer, &original);
+        assert!(!has_pending_resume(peer, &original));
+        clear_pending_resume(peer, &original); // clearing twice is fine
+    }
+
+    #[test]
+    fn resume_suppression_hides_the_original_until_the_fragment_completes() {
+        let original = Bundle::new(
+            Eid::dtn("origin"),
+            Eid::ipn(4, 0),
+            b"payload whose transfer was interrupted".to_vec(),
+            3600,
+            11,
+            dtn_storage::now(),
+        );
+        let wire = original.encode();
+        let frag = original
+            .fragment_tail(&wire, wire.len() / 2, 1, dtn_storage::now())
+            .unwrap();
+        let peer = "dtn://suppress-peer-c";
+        record_pending_resume(peer, &original);
+
+        let outbound = vec![
+            Outbound {
+                bundle: original.clone(),
+                decision: dtn_routing::Decision {
+                    forward: true,
+                    reason: "epidemic: replicate to encountered peer".into(),
+                },
+            },
+            Outbound {
+                bundle: frag.clone(),
+                decision: dtn_routing::Decision {
+                    forward: true,
+                    reason: "epidemic: replicate to encountered peer".into(),
+                },
+            },
+        ];
+        // The full original is withheld; the fragment itself is never
+        // withheld (it is what completes the transfer).
+        let (kept, withheld) = suppress_withheld_originals(peer, &outbound);
+        assert_eq!(withheld, 1, "the full original is withheld");
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].bundle.fragment_info().is_some());
+
+        // The fragment transfer completes: the original is offered
+        // again. Clearing via the FRAGMENT names the original through
+        // FragmentInfo::orig_ts.
+        clear_pending_resume(peer, &frag);
+        let (kept, withheld) = suppress_withheld_originals(peer, &outbound);
+        assert_eq!(withheld, 0);
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn epidemic_select_outbound_suppression_roundtrip() {
+        let mut a = Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap();
+        let peer = Eid::dtn("fragment-peer");
+        let original = Bundle::new(
+            a.eid(),
+            Eid::ipn(9, 0),
+            b"big interrupted payload".to_vec(),
+            3600,
+            1,
+            dtn_storage::now(),
+        );
+        let wire = original.encode();
+        let frag = original
+            .fragment_tail(&wire, wire.len() / 2, 1, dtn_storage::now())
+            .unwrap();
+        a.receive(&original.encode()).unwrap();
+        a.receive(&frag.encode()).unwrap();
+
+        let daemon_peer = peer.as_uri();
+        record_pending_resume(&daemon_peer, &original);
+        let outbound = a.select_outbound(&peer).unwrap();
+        assert_eq!(outbound.len(), 2, "plain epidemic offers original + fragment");
+        let (kept, withheld) = suppress_withheld_originals(&daemon_peer, &outbound);
+        assert_eq!(withheld, 1);
+        assert_eq!(kept.len(), 1);
+        assert!(
+            kept[0].bundle.fragment_info().is_some(),
+            "only the resume fragment is offered"
+        );
+        // The fragment completes: the original is no longer withheld.
+        clear_pending_resume(&daemon_peer, &frag);
+        let (kept, withheld) = suppress_withheld_originals(&daemon_peer, &outbound);
+        assert_eq!(withheld, 0);
+        assert_eq!(kept.len(), 2);
     }
 }
 
