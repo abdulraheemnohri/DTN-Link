@@ -1,3 +1,25 @@
+## 0.47.0 (2026-12-16)
+
+Phase 48 — fragment-aware suppression on the gateway and federation
+sweep paths: satellite/inter-region contacts no longer re-offer full
+originals that have a pending resume fragment for the contacted peer.
+
+- dtn-daemon: `exchange_counted` (the TCPCL-lite exchange every
+  gateway and federation contact runs) now applies the Phase 47
+  `suppress_withheld_originals` filter after the peer hello: whole
+  bundles with a pending resume fragment for the contacted peer are
+  withheld, only the tail fragment is offered, and a completed send
+  clears the pending entry (a sent fragment clears the original via
+  `FragmentInfo::orig_ts`, a sent original clears itself).
+- dtn-daemon: the pending-resume registry gains a small public surface
+  (`record_pending_resume_for`, `pending_resume_for`) over the same
+  registry the v4 transfer path records into, so gateway and
+  federation tooling can inspect and seed the suppression state.
+- Tests: a two-contact TCPCL-lite loopback (only the fragment on the
+  first contact, original + fragment on the next), a gateway
+  `contact_counted` suppression round trip, and a federation sweep
+  that pushes only the resume fragment to the contacted gateway peer.
+
 ## 0.46.0 (2026-12-15)
 
 Phase 47 — fragment-aware epidemic suppression: a peer with a pending

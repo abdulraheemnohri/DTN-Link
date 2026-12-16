@@ -398,6 +398,24 @@ fn has_pending_resume(peer: &str, bundle: &Bundle) -> bool {
         .any(|p| p.peer == peer && p.orig_source == source && p.orig_ts == ts)
 }
 
+/// Phase 48: public surface of the pending-resume registry for the
+/// gateway and federation paths (and their tests): record that
+/// `original` has a pending resume fragment for `peer` (a peer EID
+/// URI, as announced in the contact hello). The v4 transfer path
+/// records entries automatically; this is the same registry, so a
+/// recorded original is withheld on every contact path that talks to
+/// that peer.
+pub fn record_pending_resume_for(peer: &str, original: &Bundle) {
+    record_pending_resume(peer, original);
+}
+
+/// Phase 48: is `bundle` (whole or fragment) currently withheld for
+/// `peer` because a resume fragment is pending? See
+/// [`record_pending_resume_for`].
+pub fn pending_resume_for(peer: &str, bundle: &Bundle) -> bool {
+    has_pending_resume(peer, bundle)
+}
+
 /// Phase 47: fragment-aware epidemic suppression. Whole bundles with
 /// a pending resume fragment for this peer are withheld (only the
 /// tail fragment is offered, which the fragment-aware receiver
@@ -656,8 +674,24 @@ pub fn exchange_counted(
         let mut n = node.lock().unwrap();
         n.select_outbound(&peer).unwrap_or_default()
     };
+    // Phase 48: fragment-aware epidemic suppression on the TCPCL-lite
+    // path too — every gateway and federation contact runs this
+    // exchange, so satellite/inter-region contacts also withhold
+    // originals that have a pending resume fragment for the contacted
+    // peer and offer only the tail fragment.
+    let (outbound, withheld) = suppress_withheld_originals(&peer_uri, &outbound);
+    if withheld > 0 {
+        eprintln!(
+            "[daemon] {withheld} full bundle(s) withheld for {peer_uri}: resume fragment(s) pending"
+        );
+    }
     for ob in &outbound {
         write_frame(stream, &outbound_wire(node, sec, &ob.bundle))?;
+        // Phase 48: the frame got through, so stop withholding this
+        // identity for the peer. A sent FRAGMENT names the original
+        // through FragmentInfo::orig_ts (the fragment completed the
+        // resume); a sent ORIGINAL clears itself (resume obsolete).
+        clear_pending_resume(&peer_uri, &ob.bundle);
     }
     write_end_of_batch(stream)?;
     stream.flush()?;
@@ -3159,5 +3193,78 @@ mod pin_store_tests {
         assert_eq!(withheld, 0);
         assert_eq!(kept.len(), 2);
     }
+    #[test]
+    fn lite_contact_suppresses_pending_resume_for_the_peer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let far = Arc::new(Mutex::new(
+            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        // The suppression peer key is the peer's hello EID URI.
+        let far_uri = far.lock().unwrap().eid().as_uri();
+        let srv = far.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = exchange(&srv, None, &mut stream);
+                }
+            }
+        });
+
+        let node = Arc::new(Mutex::new(
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        let local_eid = node.lock().unwrap().eid();
+        let original = Bundle::new(
+            local_eid,
+            Eid::ipn(9, 0),
+            b"lite suppression payload".to_vec(),
+            3600,
+            21,
+            1_700_000_000,
+        );
+        let wire = original.encode();
+        let frag = original
+            .fragment_tail(&wire, wire.len() / 2, 21, 1_700_000_001)
+            .unwrap();
+        node.lock().unwrap().receive(&original.encode()).unwrap();
+        node.lock().unwrap().receive(&frag.encode()).unwrap();
+        record_pending_resume_for(&far_uri, &original);
+        assert!(pending_resume_for(&far_uri, &original));
+
+        // First contact: only the resume fragment may cross; the full
+        // original is withheld for this peer.
+        {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let (peer, counts) = exchange_counted(&node, None, &mut stream).unwrap();
+            assert_eq!(peer.as_uri(), far_uri);
+            assert_eq!(counts.sent, 1, "only the resume fragment is sent");
+        }
+        {
+            let f = far.lock().unwrap();
+            let stored = f.store.all().unwrap();
+            assert_eq!(stored.len(), 1, "the withheld original must not cross");
+            assert!(
+                Bundle::decode(&stored[0].data).unwrap().fragment_info().is_some(),
+                "the fragment itself crossed"
+            );
+        }
+        // Sending the fragment cleared the pending entry.
+        assert!(!pending_resume_for(&far_uri, &original));
+
+        // Second contact: the original rides normally again.
+        {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let (_, counts) = exchange_counted(&node, None, &mut stream).unwrap();
+            assert_eq!(counts.sent, 2, "original + fragment are offered again");
+        }
+        let f = far.lock().unwrap();
+        assert_eq!(f.store.count().unwrap(), 2, "the original is now stored");
+        let stored = f.store.all().unwrap();
+        assert!(stored.iter().any(|row| {
+            Bundle::decode(&row.data).unwrap().payload().unwrap() == b"lite suppression payload".as_slice()
+        }));
+    }
+}
 }
 

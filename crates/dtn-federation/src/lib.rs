@@ -850,4 +850,50 @@ mod tests {
         // The gateway really holds the bundle.
         assert_eq!(gateway_node.lock().unwrap().store.count().unwrap(), 1);
     }
+    #[test]
+    fn sweep_withholds_originals_pending_resume_for_the_gateway_peer() {
+        // Phase 48: the federation sweep runs the same exchange, so
+        // the contacted gateway peer is offered only the resume
+        // fragment of an interrupted transfer, never the full
+        // original alongside it.
+        let fed = test_federation();
+        let (gateway_node, addr) = one_shot_listener(10);
+        let gateway_peer_uri = gateway_node.lock().unwrap().eid().as_uri();
+        let fed = Federation {
+            gateways: vec![Gateway {
+                region: "hq".into(),
+                eid: Eid::ipn(10, 0),
+                addr: format!("127.0.0.1:{}", addr.port()),
+            }],
+            ..fed
+        };
+
+        let island = mem_node(1);
+        let original = Bundle::new(
+            Eid::dtn("origin"),
+            Eid::ipn(9, 0),
+            b"federation suppression payload".to_vec(),
+            3600,
+            41,
+            1_700_000_020,
+        );
+        let wire = original.encode();
+        let frag = original
+            .fragment_tail(&wire, wire.len() / 2, 41, 1_700_000_021)
+            .unwrap();
+        island.lock().unwrap().receive(&original.encode()).unwrap();
+        island.lock().unwrap().receive(&frag.encode()).unwrap();
+        dtn_daemon::record_pending_resume_for(&gateway_peer_uri, &original);
+
+        let report = fed.sweep(&island, None);
+        assert_eq!(report.successes.len(), 1, "the hq gateway is contacted");
+        assert_eq!(
+            report.successes[0].1.sent, 1,
+            "only the resume fragment is pushed to the gateway"
+        );
+        let stored = gateway_node.lock().unwrap().store.all().unwrap();
+        assert_eq!(stored.len(), 1, "the withheld original must not cross");
+        assert!(Bundle::decode(&stored[0].data).unwrap().fragment_info().is_some());
+    }
+}
 }

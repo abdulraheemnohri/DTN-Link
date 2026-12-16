@@ -442,5 +442,67 @@ err(),
         assert_eq!(recs[0].peer, format!("127.0.0.1:{port}"));
         assert_eq!(recs[0].kind, Kind::Gateway);
     }
+    #[test]
+    fn gateway_contact_withholds_originals_with_pending_resume() {
+        // Phase 48: the gateway contact runs the daemon TCPCL-lite
+        // exchange, so a peer with a pending resume fragment receives
+        // only the fragment until the resume completes.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let far = Arc::new(Mutex::new(
+            Node::open(2, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        let far_uri = far.lock().unwrap().eid().as_uri();
+        let srv = far.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = dtn_daemon::exchange(&srv, None, &mut stream);
+                }
+            }
+        });
+
+        let local = Arc::new(Mutex::new(
+            Node::open(1, &PathBuf::from(":memory:"), Strategy::Epidemic).unwrap(),
+        ));
+        let local_eid = local.lock().unwrap().eid();
+        let original = dtn_bpv7::Bundle::new(
+            local_eid,
+            Eid::ipn(9, 0),
+            b"gateway suppression payload".to_vec(),
+            3600,
+            31,
+            1_700_000_010,
+        );
+        let wire = original.encode();
+        let frag = original
+            .fragment_tail(&wire, wire.len() / 2, 31, 1_700_000_011)
+            .unwrap();
+        local.lock().unwrap().receive(&original.encode()).unwrap();
+        local.lock().unwrap().receive(&frag.encode()).unwrap();
+        dtn_daemon::record_pending_resume_for(&far_uri, &original);
+
+        let url = format!("127.0.0.1:{}", addr.port());
+        let report = contact_counted(&local, None, &url, None, Kind::Gateway).unwrap();
+        assert_eq!(report.sent, 1, "only the resume fragment is offered");
+        {
+            let f = far.lock().unwrap();
+            let stored = f.store.all().unwrap();
+            assert_eq!(stored.len(), 1, "the withheld original must not cross");
+            assert!(
+                dtn_bpv7::Bundle::decode(&stored[0].data)
+                    .unwrap()
+                    .fragment_info()
+                    .is_some()
+            );
+        }
+
+        // The fragment completed the resume: the next contact offers
+        // the original again.
+        let report = contact_counted(&local, None, &url, None, Kind::Gateway).unwrap();
+        assert_eq!(report.sent, 2, "original + fragment are offered again");
+        assert_eq!(far.lock().unwrap().store.count().unwrap(), 2);
+    }
+}
 }
 
