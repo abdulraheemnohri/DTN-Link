@@ -74,7 +74,10 @@ use dtn_diagnostics::{ContactLog, ContactRecord, Direction, Kind};
 use dtn_keyring::{KeyChange, Keyring, KeyringVerifyOutcome, TofuCheck};
 use dtn_routing::Strategy;
 use dtn_tcpcl::v4::{Event, Session, SessionError, TERM_OTHER};
-use dtn_tcpcl::{read_frame, write_end_of_batch, write_frame, FrameError};
+use dtn_tcpcl::{
+    read_frame, read_frame_partial, write_end_of_batch, write_frame,
+    write_frame_progressive, FrameError,
+};
 
 /// Phase 42: persisted dial-side TOFU pin store (learn + enforce peer
 /// TLS pins across restarts).
@@ -398,6 +401,32 @@ fn has_pending_resume(peer: &str, bundle: &Bundle) -> bool {
         .any(|p| p.peer == peer && p.orig_source == source && p.orig_ts == ts)
 }
 
+/// Phase 49: store the tail of an interrupted transfer as a BPv7
+/// reactive fragment and record the pending resume, so the original is
+/// withheld for `peer` until the fragment completes the transfer.
+/// Shared by the v4 path (Phase 46, per-segment acks) and the lite
+/// path (Phase 49, progressive writes). No-op for offsets that cannot
+/// split the transfer.
+fn store_resume_fragment(
+    node: &Arc<Mutex<Node>>,
+    peer: &str,
+    bundle: &Bundle,
+    wire: &[u8],
+    off: usize,
+) {
+    if off == 0 || off >= wire.len() {
+        return;
+    }
+    let seq = FRAG_SEQ.fetch_add(1, Ordering::Relaxed);
+    match bundle.fragment_tail(wire, off, seq, dtn_storage::now()) {
+        Ok(frag) => match node.lock().unwrap().receive(&frag.encode()) {
+            Ok(_) => record_pending_resume(peer, bundle),
+            Err(e) => eprintln!("[daemon] fragment store failed: {e}"),
+        },
+        Err(e) => eprintln!("[daemon] reactive fragmentation failed: {e}"),
+    }
+}
+
 /// Phase 48: public surface of the pending-resume registry for the
 /// gateway and federation paths (and their tests): record that
 /// `original` has a pending resume fragment for `peer` (a peer EID
@@ -686,7 +715,26 @@ pub fn exchange_counted(
         );
     }
     for ob in &outbound {
-        write_frame(stream, &outbound_wire(node, sec, &ob.bundle))?;
+        let wire = outbound_wire(node, sec, &ob.bundle);
+        // Phase 49: progressive send — a frame interrupted partway
+        // reports the payload bytes already written, so the unacked
+        // tail is stored for a later reactive-fragment resume instead
+        // of restarting the whole transfer on the next contact.
+        // Honest scope: the lite path has no per-segment acks, so the
+        // written prefix is a best-effort estimate of the receiver-side
+        // prefix; receiver-side reassembly validates the continuation
+        // exactly, so a wrong guess only wastes one fragment and never
+        // corrupts data.
+        if let Err(e) = write_frame_progressive(stream, &wire) {
+            if let FrameError::Partial { payload } = &e {
+                eprintln!(
+                    "[daemon] lite transfer interrupted after {} bytes; storing the unacked tail for resume",
+                    payload.len()
+                );
+                store_resume_fragment(node, &peer_uri, &ob.bundle, &wire, payload.len());
+            }
+            return Err(e);
+        }
         // Phase 48: the frame got through, so stop withholding this
         // identity for the peer. A sent FRAGMENT names the original
         // through FragmentInfo::orig_ts (the fragment completed the
@@ -701,7 +749,7 @@ pub fn exchange_counted(
         received: 0,
     };
     if let Some(bytes) = preloaded {
-        if secured_receive(node, sec, &bytes)
+        if secured_receive_fragment_aware(node, sec, &peer_uri, &bytes)
             .map_err(node_io)?
             .is_some()
         {
@@ -709,9 +757,14 @@ pub fn exchange_counted(
         }
     }
     loop {
-        match read_frame(stream) {
+        // Phase 49: partial-read aware receive — a frame that ends
+        // partway keeps its wire prefix for a later reactive-fragment
+        // resume, and fragment frames complete a stashed prefix
+        // (fragment-aware receive, Phase 46/47 behavior on the lite
+        // path too).
+        match read_frame_partial(stream) {
             Ok(bytes) => {
-                if secured_receive(node, sec, &bytes)
+                if secured_receive_fragment_aware(node, sec, &peer_uri, &bytes)
                     .map_err(node_io)?
                     .is_some()
                 {
@@ -719,6 +772,14 @@ pub fn exchange_counted(
                 }
             }
             Err(FrameError::Closed) => break,
+            Err(FrameError::Partial { payload }) if !payload.is_empty() => {
+                eprintln!(
+                    "[daemon] inbound lite frame ended after {} bytes; retaining the prefix for resume",
+                    payload.len()
+                );
+                stash_partial_prefix(&peer_uri, Some((0, 0, payload)));
+                break;
+            }
             Err(e) => return Err(e),
         }
     }
@@ -795,22 +856,8 @@ pub fn exchange_v4_counted<S: Read + Write>(
                     "[daemon] transfer interrupted at {acked}/{total} bytes; storing the unacked tail for resume"
                 );
                 let off = (acked as usize).min(wire.len());
-                if off > 0 && off < wire.len() {
-                    let seq = FRAG_SEQ.fetch_add(1, Ordering::Relaxed);
-                    match ob.bundle.fragment_tail(&wire, off, seq, dtn_storage::now()) {
-                        Ok(frag) => {
-                            if let Err(e) = node.lock().unwrap().receive(&frag.encode()) {
-                                eprintln!("[daemon] fragment store failed: {e}");
-                            } else {
-                                // Phase 47: withhold the full original
-                                // for this peer until the fragment
-                                // completes the transfer.
-                                record_pending_resume(&peer_eid, &ob.bundle);
-                            }
-                        }
-                        Err(e) => eprintln!("[daemon] reactive fragmentation failed: {e}"),
-                    }
-                }
+                // Phase 49: the lite path shares this helper now.
+                store_resume_fragment(node, &peer_eid, &ob.bundle, &wire, off);
                 break;
             }
             Err(e) => return Err(e),
@@ -3268,3 +3315,141 @@ mod pin_store_tests {
 }
 }
 
+
+#[cfg(test)]
+mod phase49_tests {
+    use super::*;
+
+    fn phase49_db(name: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("dtn-daemon-test-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    fn node_arc(name: &str, num: u64) -> Arc<Mutex<Node>> {
+        Arc::new(Mutex::new(
+            Node::open(num, &phase49_db(name), Strategy::Epidemic).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn store_resume_fragment_records_pending_and_stores_tail() {
+        let node = node_arc("resume-helper", 22);
+        let peer = "dtn://fragment-peer";
+        let b = Bundle::new(
+            Eid::dtn("fsrc"),
+            Eid::dtn("fdst"),
+            vec![9u8; 2048],
+            3600,
+            1,
+            7000,
+        );
+        let wire = b.encode();
+        node.lock().unwrap().receive(&wire).unwrap().unwrap();
+
+        // An offset that cannot split the transfer is a no-op.
+        assert!(!pending_resume_for(peer, &b));
+        store_resume_fragment(&node, peer, &b, &wire, 0);
+        assert!(!pending_resume_for(peer, &b));
+
+        // A real split stores the fragment and records the pending
+        // resume, so suppression withholds the original for this peer.
+        store_resume_fragment(&node, peer, &b, &wire, wire.len() / 2);
+        assert!(pending_resume_for(peer, &b));
+        let sel = node
+            .lock()
+            .unwrap()
+            .select_outbound(&Eid::dtn("fdst"))
+            .unwrap();
+        assert_eq!(sel.len(), 2, "original + fragment in the store");
+        let (kept, withheld) = suppress_withheld_originals(peer, &sel);
+        assert_eq!(withheld, 1, "the original is withheld");
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].bundle.fragment_info().is_some());
+
+        // Another peer is not suppressed (entries are peer-keyed).
+        let (_, withheld_other) =
+            suppress_withheld_originals("dtn://other-peer", &sel);
+        assert_eq!(withheld_other, 0);
+    }
+
+    #[test]
+    fn lite_truncated_frame_resumes_with_a_fragment() {
+        let node = node_arc("resume-e2e", 23);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let original = Bundle::new(
+            Eid::dtn("resume-src"),
+            Eid::dtn("resume-dst"),
+            vec![7u8; 4096],
+            3600,
+            3,
+            5000,
+        );
+        let wire = original.encode();
+        let cut = wire.len() / 2;
+
+        // Contact 1: hello, then a bundle frame cut in half; the
+        // connection drops before the payload completes.
+        let wire_c = wire.clone();
+        let cli1 = std::thread::spawn(move || {
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            let mut hdr = [0u8; 4];
+            s.read_exact(&mut hdr).unwrap(); // the node's hello EID length
+            let mut buf = vec![0u8; u32::from_be_bytes(hdr) as usize];
+            s.read_exact(&mut buf).unwrap();
+            let eid = b"dtn://resume-peer";
+            s.write_all(&(eid.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(eid).unwrap();
+            s.read_exact(&mut hdr).unwrap(); // end of the node's batch
+            s.write_all(&(wire_c.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(&wire_c[..cut]).unwrap();
+            drop(s);
+        });
+        let (mut sock1, _) = listener.accept().unwrap();
+        let (peer1, counts1) = exchange_counted(&node, None, &mut sock1).unwrap();
+        cli1.join().unwrap();
+        assert_eq!(peer1.as_uri(), "dtn://resume-peer");
+        assert_eq!(counts1.received, 0);
+
+        // Contact 2: the reactive fragment completes the transfer and
+        // the original is reassembled into the store.
+        let frag = original.fragment_tail(&wire, cut, 77, 6000).unwrap();
+        let frag_wire = frag.encode();
+        let cli2 = std::thread::spawn(move || {
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            let mut hdr = [0u8; 4];
+            s.read_exact(&mut hdr).unwrap();
+            let mut buf = vec![0u8; u32::from_be_bytes(hdr) as usize];
+            s.read_exact(&mut buf).unwrap();
+            let eid = b"dtn://resume-peer";
+            s.write_all(&(eid.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(eid).unwrap();
+            s.read_exact(&mut hdr).unwrap();
+            s.write_all(&(frag_wire.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(&frag_wire).unwrap();
+            s.write_all(&0u32.to_be_bytes()).unwrap();
+        });
+        let (mut sock2, _) = listener.accept().unwrap();
+        let (peer2, counts2) = exchange_counted(&node, None, &mut sock2).unwrap();
+        cli2.join().unwrap();
+        assert_eq!(peer2.as_uri(), "dtn://resume-peer");
+        assert_eq!(counts2.received, 1, "the reassembled original counts as stored");
+
+        let stored = node.lock().unwrap().store.all().unwrap();
+        let decoded: Vec<Bundle> = stored
+            .iter()
+            .filter_map(|r| Bundle::decode(&r.data).ok())
+            .collect();
+        assert!(
+            decoded.contains(&original),
+            "the reassembled original must be in the store"
+        );
+        assert!(
+            decoded.iter().any(|b| b.fragment_info().is_some()),
+            "the fragment itself is stored as an ordinary bundle"
+        );
+    }
+}

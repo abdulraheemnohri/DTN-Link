@@ -1,3 +1,31 @@
+## 0.48.0 (2026-12-17)
+
+Phase 49 — reactive-fragmentation resume on the TCPCL-lite path: an
+interrupted satellite/inter-region transfer no longer restarts from
+zero on the gateway and federation contact paths.
+
+- dtn-tcpcl: `write_frame_progressive` reports the payload bytes
+  already written when a frame send fails partway
+  (FrameError::Partial), and `read_frame_partial` reports the bytes
+  read so far when an inbound frame ends partway, instead of
+  discarding them. Both work over any writer/reader where applicable.
+- dtn-daemon: `exchange_counted` (the TCPCL-lite exchange every
+  gateway and federation contact runs) now sends with progressive
+  writes — a transfer interrupted mid-flight stores its unacked tail
+  back into the bundle store as a BPv7 reactive fragment through the
+  shared `store_resume_fragment` helper and records the pending
+  resume, so the next contact retransmits only the lost bytes.
+- dtn-daemon: the lite receive loop retains the wire prefix of frames
+  that ended partway per peer and reassembles a continuing fragment
+  into the original (fragment-aware receive on the lite path,
+  preloaded hello frame included). The v4 PartialTransfer arm now
+  uses the same shared helper (no behavior change).
+- Tests: progressive-write accounting against a faulting writer,
+  partial-read prefix retention over a real socket, a real-TCP
+  truncated-frame stash + fragment resume round trip, and the shared
+  fragment-store helper (pending resume recorded, suppression
+  withholds the original, other peers unaffected).
+
 ## 0.47.0 (2026-12-16)
 
 Phase 48 — fragment-aware suppression on the gateway and federation
