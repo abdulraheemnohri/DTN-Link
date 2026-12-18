@@ -1,3 +1,32 @@
+## 0.49.0 (2026-12-18)
+
+Phase 50 — transfer-resume state surfaced in the management plane:
+operators can now see how much traffic reactive fragmentation is
+saving on satellite and inter-region links.
+
+- dtn-diagnostics: ContactRecord carries a `resumes` counter
+  (reactive-fragment resume transfers recorded during the contact)
+  with a SQLite migration for older contact databases; PeerSummary
+  aggregates it as `total_resumes`.
+- dtn-daemon: ContactCounts gains `resumes` and `failed`; the shared
+  `store_resume_fragment` helper reports whether the tail was stored,
+  the v4 PartialTransfer arm counts the stored resume, and the
+  TCPCL-lite exchange now reports its counters (including the stored
+  resume) even when the contact ends mid-transfer instead of dropping
+  them on the error path — such contacts are logged as failed via
+  `failed` (serve and sync paths honour the flag).
+- dtn-gateway: gateway contacts log the resume counter and honour the
+  failed flag.
+- dtn-management: NodeSnapshot::scan_node publishes `resumes_stored`
+  from the contact log, so `dtn-link manage publish` snapshots carry
+  the resume totals into the network inventory (and network totals).
+- cli: `dtn-link doctor` shows the per-peer resume counter.
+- Tests: resume-counter aggregation and the pre-resumes database
+  migration in dtn-diagnostics, the management scan surfacing
+  `resumes_stored` (encode/decode round trip included), the daemon
+  contact-log resume write with failed counts, and the
+  `store_resume_fragment` return contract.
+
 ## 0.48.0 (2026-12-17)
 
 Phase 49 — reactive-fragmentation resume on the TCPCL-lite path: an

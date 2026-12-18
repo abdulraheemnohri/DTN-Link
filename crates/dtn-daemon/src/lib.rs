@@ -261,6 +261,13 @@ pub struct ContactCounts {
     /// Bundles the peer pushed that this node newly stored
     /// (duplicates and rejects are not counted).
     pub received: usize,
+    /// Phase 50: resume fragments stored during this contact —
+    /// interrupted transfers whose unacked tail was saved as a
+    /// reactive fragment for a later contact.
+    pub resumes: usize,
+    /// Phase 50: the contact ended mid-transfer; the counts are
+    /// still reported, but the contact must be logged as failed.
+    pub failed: bool,
 }
 
 /// Best-effort contact-log write; logging must never break a contact.
@@ -279,6 +286,7 @@ fn log_contact(
         direction,
         sent: counts.sent,
         received: counts.received,
+        resumes: counts.resumes,
         ok,
         kind,
     };
@@ -407,23 +415,34 @@ fn has_pending_resume(peer: &str, bundle: &Bundle) -> bool {
 /// Shared by the v4 path (Phase 46, per-segment acks) and the lite
 /// path (Phase 49, progressive writes). No-op for offsets that cannot
 /// split the transfer.
+/// Returns true when the tail fragment was actually stored (so the
+/// caller can count the resume, Phase 50).
 fn store_resume_fragment(
     node: &Arc<Mutex<Node>>,
     peer: &str,
     bundle: &Bundle,
     wire: &[u8],
     off: usize,
-) {
+) -> bool {
     if off == 0 || off >= wire.len() {
-        return;
+        return false;
     }
     let seq = FRAG_SEQ.fetch_add(1, Ordering::Relaxed);
     match bundle.fragment_tail(wire, off, seq, dtn_storage::now()) {
         Ok(frag) => match node.lock().unwrap().receive(&frag.encode()) {
-            Ok(_) => record_pending_resume(peer, bundle),
-            Err(e) => eprintln!("[daemon] fragment store failed: {e}"),
+            Ok(_) => {
+                record_pending_resume(peer, bundle);
+                true
+            }
+            Err(e) => {
+                eprintln!("[daemon] fragment store failed: {e}");
+                false
+            }
         },
-        Err(e) => eprintln!("[daemon] reactive fragmentation failed: {e}"),
+        Err(e) => {
+            eprintln!("[daemon] reactive fragmentation failed: {e}");
+            false
+        }
     }
 }
 
@@ -714,6 +733,25 @@ pub fn exchange_counted(
             "[daemon] {withheld} full bundle(s) withheld for {peer_uri}: resume fragment(s) pending"
         );
     }
+    // Phase 50: the counters live from before the send loop, so an
+    // interrupted transfer can still report what it achieved
+    // (including a stored resume fragment). The peer's preloaded
+    // hello bundle is taken before we start sending — both
+    // directions are independent.
+    let mut counts = ContactCounts {
+        sent: 0,
+        received: 0,
+        resumes: 0,
+        failed: false,
+    };
+    if let Some(bytes) = preloaded {
+        if secured_receive_fragment_aware(node, sec, &peer_uri, &bytes)
+            .map_err(node_io)?
+            .is_some()
+        {
+            counts.received += 1;
+        }
+    }
     for ob in &outbound {
         let wire = outbound_wire(node, sec, &ob.bundle);
         // Phase 49: progressive send — a frame interrupted partway
@@ -731,7 +769,15 @@ pub fn exchange_counted(
                     "[daemon] lite transfer interrupted after {} bytes; storing the unacked tail for resume",
                     payload.len()
                 );
-                store_resume_fragment(node, &peer_uri, &ob.bundle, &wire, payload.len());
+                if store_resume_fragment(node, &peer_uri, &ob.bundle, &wire, payload.len()) {
+                    counts.resumes += 1;
+                }
+                // Phase 50: the contact is over, but the resume state
+                // must still reach the contact log — report the counts
+                // (flagged failed) instead of dropping them on the
+                // error path.
+                counts.failed = true;
+                return Ok((peer, counts));
             }
             return Err(e);
         }
@@ -740,22 +786,11 @@ pub fn exchange_counted(
         // through FragmentInfo::orig_ts (the fragment completed the
         // resume); a sent ORIGINAL clears itself (resume obsolete).
         clear_pending_resume(&peer_uri, &ob.bundle);
+        counts.sent += 1;
     }
     write_end_of_batch(stream)?;
     stream.flush()?;
 
-    let mut counts = ContactCounts {
-        sent: outbound.len(),
-        received: 0,
-    };
-    if let Some(bytes) = preloaded {
-        if secured_receive_fragment_aware(node, sec, &peer_uri, &bytes)
-            .map_err(node_io)?
-            .is_some()
-        {
-            counts.received += 1;
-        }
-    }
     loop {
         // Phase 49: partial-read aware receive — a frame that ends
         // partway keeps its wire prefix for a later reactive-fragment
@@ -823,6 +858,8 @@ pub fn exchange_v4_counted<S: Read + Write>(
     let mut counts = ContactCounts {
         sent: 0,
         received: 0,
+        resumes: 0,
+        failed: false,
     };
     // Phase 47: fragment-aware epidemic suppression — a full bundle
     // with a pending resume fragment for this peer is withheld; the
@@ -857,7 +894,9 @@ pub fn exchange_v4_counted<S: Read + Write>(
                 );
                 let off = (acked as usize).min(wire.len());
                 // Phase 49: the lite path shares this helper now.
-                store_resume_fragment(node, &peer_eid, &ob.bundle, &wire, off);
+                if store_resume_fragment(node, &peer_eid, &ob.bundle, &wire, off) {
+                    counts.resumes += 1;
+                }
                 break;
             }
             Err(e) => return Err(e),
@@ -1290,7 +1329,7 @@ fn serve(
                     &log,
                     &peer.as_uri(),
                     Direction::Incoming,
-                    true,
+                    !counts.failed,
                     counts,
                     Kind::Peer,
                 ),
@@ -1358,7 +1397,7 @@ fn sync_peers(
                         &log,
                         &peer.as_uri(),
                         Direction::Outgoing,
-                        true,
+                        !counts.failed,
                         counts,
                         Kind::Peer,
                     ),
@@ -3350,12 +3389,12 @@ mod phase49_tests {
 
         // An offset that cannot split the transfer is a no-op.
         assert!(!pending_resume_for(peer, &b));
-        store_resume_fragment(&node, peer, &b, &wire, 0);
+        assert!(!store_resume_fragment(&node, peer, &b, &wire, 0));
         assert!(!pending_resume_for(peer, &b));
 
         // A real split stores the fragment and records the pending
         // resume, so suppression withholds the original for this peer.
-        store_resume_fragment(&node, peer, &b, &wire, wire.len() / 2);
+        assert!(store_resume_fragment(&node, peer, &b, &wire, wire.len() / 2));
         assert!(pending_resume_for(peer, &b));
         let sel = node
             .lock()
@@ -3372,6 +3411,40 @@ mod phase49_tests {
         let (_, withheld_other) =
             suppress_withheld_originals("dtn://other-peer", &sel);
         assert_eq!(withheld_other, 0);
+    }
+
+    #[test]
+    fn contact_log_records_resume_counters() {
+        // Phase 50: a contact whose transfer was interrupted mid-flight
+        // still reports its counters (flagged failed), and the resume
+        // counter reaches the contact log instead of being dropped on
+        // the error path.
+        let log = ContactLog::open_in_memory().unwrap();
+        let log = Arc::new(Mutex::new(log));
+        log_contact(
+            &Some(log.clone()),
+            "dtn://resume-peer",
+            Direction::Outgoing,
+            false,
+            ContactCounts {
+                sent: 2,
+                received: 0,
+                resumes: 1,
+                failed: true,
+            },
+            Kind::Peer,
+        );
+        let peers = log.lock().unwrap().summary().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].total_resumes, 1);
+        assert_eq!(peers[0].total_sent, 2);
+        assert_eq!(peers[0].successful, 0);
+        assert!(peers[0].unreachable());
+
+        // Default counts carry no resumes and no failure.
+        let def = ContactCounts::default();
+        assert_eq!(def.resumes, 0);
+        assert!(!def.failed);
     }
 
     #[test]

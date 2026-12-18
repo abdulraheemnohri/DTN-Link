@@ -77,9 +77,9 @@ fn main() {
                             Ok(peers) => {
                                 for p in peers {
                                     println!(
-                                        "{}  contacts={} ok={} last-contact={}s-ago sent={} received={}{}",
+                                        "{}  contacts={} ok={} last-contact={}s-ago sent={} received={} resumes={}{}",
                                         p.peer, p.contacts, p.successful, p.stale_for(now),
-                                        p.total_sent, p.total_received,
+                                        p.total_sent, p.total_received, p.total_resumes,
                                         if p.unreachable() { "  [NEVER SUCCEEDED]" } else { "" }
                                     );
                                 }

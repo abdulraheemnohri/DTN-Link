@@ -6,7 +6,8 @@
 //!     corrupt rows, store size) with a text rendering for the CLI.
 //!   * `ContactLog` — a SQLite-backed log of contacts (peer, kind,
 //!     direction, outcome, sent/received bundle counters, timestamp)
-//!     with per-peer aggregation (`summary`) and staleness reporting.
+//!     with per-peer aggregation (`summary`), reactive-fragment resume
+//!     counters (Phase 50) and staleness reporting.
 //!
 //! Contact kinds: ordinary daemon peers (`Kind::Peer`), gateway
 //! contacts (`Kind::Gateway`) and federation gateway sweeps
@@ -202,6 +203,11 @@ pub struct ContactRecord {
     pub sent: usize,
     /// Bundles this node accepted from the peer during the contact.
     pub received: usize,
+    /// Phase 50: reactive-fragment resume transfers recorded during
+    /// this contact — transfers interrupted mid-flight whose unacked
+    /// tail was stored as a BPv7 reactive fragment for a later
+    /// contact.
+    pub resumes: usize,
     pub ok: bool,
     /// Which layer performed the contact.
     pub kind: Kind,
@@ -216,6 +222,9 @@ pub struct PeerSummary {
     pub last_contact: u64,
     pub total_sent: usize,
     pub total_received: usize,
+    /// Phase 50: resume fragments recorded across all contacts with
+    /// this peer.
+    pub total_resumes: usize,
 }
 
 impl PeerSummary {
@@ -264,6 +273,21 @@ impl ContactLog {
                 "ALTER TABLE contacts ADD COLUMN kind TEXT NOT NULL DEFAULT 'peer';",
             )?;
         }
+        // Phase 50 migration: databases created before the resumes
+        // column existed get it backfilled with the default (0).
+        let has_resumes: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('contacts') WHERE name = 'resumes'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|c| c > 0)
+            .unwrap_or(false);
+        if !has_resumes {
+            conn.execute_batch(
+                "ALTER TABLE contacts ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         Ok(ContactLog { conn })
     }
 
@@ -273,8 +297,8 @@ impl ContactLog {
 
     pub fn record(&mut self, r: &ContactRecord) -> Result<(), rusqlite::Error> {
         self.conn.execute(
-            "INSERT INTO contacts (peer, started_at, direction, sent, received, ok, kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO contacts (peer, started_at, direction, sent, received, ok, kind, resumes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 r.peer,
                 r.started_at as i64,
@@ -283,6 +307,7 @@ impl ContactLog {
                 r.received as i64,
                 r.ok as i64,
                 r.kind.as_str(),
+                r.resumes as i64,
             ],
         )?;
         Ok(())
@@ -303,6 +328,7 @@ impl ContactLog {
             direction: Direction::parse(&dir).unwrap_or(Direction::Incoming),
             sent: r.get::<_, i64>(3)? as usize,
             received: r.get::<_, i64>(4)? as usize,
+            resumes: r.get::<_, i64>(7)? as usize,
             ok: r.get::<_, i64>(5)? != 0,
             kind: Kind::parse(&kind).unwrap_or(Kind::Peer),
         })
@@ -310,7 +336,7 @@ impl ContactLog {
 
     pub fn contacts_since(&self, since: u64) -> Result<Vec<ContactRecord>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT peer, started_at, direction, sent, received, ok, kind
+            "SELECT peer, started_at, direction, sent, received, ok, kind, resumes
              FROM contacts WHERE started_at >= ?1 ORDER BY started_at",
         )?;
         let rows = stmt.query_map(params![since as i64], Self::row_to_record)?;
@@ -331,7 +357,7 @@ impl ContactLog {
         // extra_where is only ever built from the fixed Kind strings
         // above (as_str), never from user input.
         let sql = format!(
-            "SELECT peer, COUNT(*), SUM(ok), MAX(started_at), SUM(sent), SUM(received)
+            "SELECT peer, COUNT(*), SUM(ok), MAX(started_at), SUM(sent), SUM(received), SUM(resumes)
              FROM contacts{extra_where} GROUP BY peer ORDER BY MAX(started_at) DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -343,6 +369,7 @@ impl ContactLog {
                 last_contact: r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
                 total_sent: r.get::<_, Option<i64>>(4)?.unwrap_or(0) as usize,
                 total_received: r.get::<_, Option<i64>>(5)?.unwrap_or(0) as usize,
+                total_resumes: r.get::<_, Option<i64>>(6)?.unwrap_or(0) as usize,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -452,6 +479,7 @@ mod tests {
             direction: Direction::Outgoing,
             sent: 3,
             received: 0,
+            resumes: 0,
             ok: true,
             kind: Kind::Peer,
         })
@@ -462,6 +490,7 @@ mod tests {
             direction: Direction::Incoming,
             sent: 0,
             received: 2,
+            resumes: 0,
             ok: true,
             kind: Kind::Peer,
         })
@@ -472,6 +501,7 @@ mod tests {
             direction: Direction::Outgoing,
             sent: 0,
             received: 0,
+            resumes: 0,
             ok: false,
             kind: Kind::Peer,
         })
@@ -534,6 +564,7 @@ mod tests {
             direction: Direction::Outgoing,
             sent: 5,
             received: 1,
+            resumes: 0,
             ok: true,
             kind: Kind::Peer,
         })
@@ -544,6 +575,7 @@ mod tests {
             direction: Direction::Outgoing,
             sent: 2,
             received: 0,
+            resumes: 0,
             ok: true,
             kind: Kind::Gateway,
         })
@@ -554,6 +586,7 @@ mod tests {
             direction: Direction::Outgoing,
             sent: 1,
             received: 4,
+            resumes: 0,
             ok: false,
             kind: Kind::Federation,
         })
@@ -585,6 +618,7 @@ mod tests {
                 direction: Direction::Outgoing,
                 sent: 1,
                 received: 1,
+                resumes: 0,
                 ok: true,
                 kind: Kind::Peer,
             })
@@ -641,11 +675,98 @@ mod tests {
             direction: Direction::Outgoing,
             sent: 1,
             received: 0,
+            resumes: 0,
             ok: true,
             kind: Kind::Gateway,
         })
         .unwrap();
         assert_eq!(log.summary_of(Kind::Gateway).unwrap().len(), 1);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn resume_counters_persist_and_aggregate() {
+        let mut log = ContactLog::open_in_memory().unwrap();
+        log.record(&ContactRecord {
+            peer: "ipn:2.0".into(),
+            started_at: 1000,
+            direction: Direction::Outgoing,
+            sent: 3,
+            received: 0,
+            resumes: 2,
+            ok: false,
+            kind: Kind::Peer,
+        })
+        .unwrap();
+        log.record(&ContactRecord {
+            peer: "ipn:2.0".into(),
+            started_at: 2000,
+            direction: Direction::Outgoing,
+            sent: 1,
+            received: 1,
+            resumes: 0,
+            ok: true,
+            kind: Kind::Peer,
+        })
+        .unwrap();
+        let s = log.summary().unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].total_resumes, 2);
+        assert_eq!(s[0].total_sent, 4);
+        assert_eq!(s[0].total_received, 1);
+
+        // The kind-filtered aggregate reads the same stored rows.
+        let s2 = log.summary_of(Kind::Peer).unwrap();
+        assert_eq!(s2[0].total_resumes, 2);
+    }
+
+    #[test]
+    fn pre_resumes_database_is_migrated() {
+        // Simulate a contacts.db written before the resumes column
+        // existed (phases < 50): it must be migrated and the rows
+        // read back with zero resumes.
+        let db = tmp_db("migrate-resumes");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE contacts (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   peer TEXT NOT NULL,
+                   started_at INTEGER NOT NULL,
+                   direction TEXT NOT NULL,
+                   sent INTEGER NOT NULL,
+                   received INTEGER NOT NULL,
+                   ok INTEGER NOT NULL,
+                   kind TEXT NOT NULL DEFAULT 'peer');
+                 INSERT INTO contacts (peer, started_at, direction, sent, received, ok, kind)
+                 VALUES ('ipn:3.0', 7, 'out', 2, 1, 1, 'peer');",
+            )
+            .unwrap();
+        }
+        let mut log = ContactLog::open(&db).unwrap();
+        assert_eq!(log.count().unwrap(), 1, "old rows must survive the migration");
+        let recs = log.contacts_since(0).unwrap();
+        assert_eq!(recs[0].resumes, 0, "migrated rows read back with 0 resumes");
+        // New records with resume counters can be added after the
+        // migration and aggregate correctly.
+        log.record(&ContactRecord {
+            peer: "ipn:4.0".into(),
+            started_at: 9,
+            direction: Direction::Outgoing,
+            sent: 1,
+            received: 0,
+            resumes: 3,
+            ok: true,
+            kind: Kind::Peer,
+        })
+        .unwrap();
+        let total: usize = log
+            .summary()
+            .unwrap()
+            .iter()
+            .map(|p| p.total_resumes)
+            .sum();
+        assert_eq!(total, 3);
         let _ = std::fs::remove_file(&db);
     }
 }

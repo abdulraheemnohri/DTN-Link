@@ -145,16 +145,21 @@ impl NodeSnapshot {
             let mut successful = 0u64;
             let mut sent = 0u64;
             let mut received = 0u64;
+            let mut resumes = 0u64;
             for p in peers {
                 contacts += p.contacts as u64;
                 successful += p.successful as u64;
                 sent += p.total_sent as u64;
                 received += p.total_received as u64;
+                // Phase 50: how many interrupted transfers were saved
+                // as reactive-fragment resume tails for later contacts.
+                resumes += p.total_resumes as u64;
             }
             metrics.insert("contacts_total".to_string(), contacts);
             metrics.insert("contacts_successful".to_string(), successful);
             metrics.insert("bundles_sent".to_string(), sent);
             metrics.insert("bundles_received".to_string(), received);
+            metrics.insert("resumes_stored".to_string(), resumes);
         }
         Ok(NodeSnapshot {
             node_eid: node.eid().as_uri(),
@@ -637,6 +642,36 @@ key"
         let s = NodeSnapshot::scan_node(&node, Some(&log), 1_700_000_000, 3600).expect("scan");
         assert_eq!(s.metrics.get("contacts_total"), Some(&0));
         assert_eq!(s.metrics.get("bundles_sent"), Some(&0));
+        // Phase 50: the resume metric is always present (0 without
+        // recorded resumes), so inventory totals stay aligned.
+        assert_eq!(s.metrics.get("resumes_stored"), Some(&0));
+        std::fs::remove_file(&db).ok();
+        std::fs::remove_file(&log_path).ok();
+    }
+
+    #[test]
+    fn snapshot_scan_surfaces_resume_counters() {
+        let db = test_db_path("scan-resumes");
+        let log_path = test_db_path("scan-resumes-log");
+        let node = Node::open(3, &db, Strategy::Epidemic).expect("node");
+        let mut log = ContactLog::open(&log_path).expect("contact log");
+        log.record(&dtn_diagnostics::ContactRecord {
+            peer: "ipn:9.0".into(),
+            started_at: 1_700_000_000,
+            direction: dtn_diagnostics::Direction::Outgoing,
+            sent: 1,
+            received: 0,
+            resumes: 2,
+            ok: false,
+            kind: dtn_diagnostics::Kind::Peer,
+        })
+        .expect("record");
+        let s = NodeSnapshot::scan_node(&node, Some(&log), 1_700_000_000, 3600).expect("scan");
+        assert_eq!(s.metrics.get("resumes_stored"), Some(&2));
+        assert_eq!(s.metrics.get("contacts_total"), Some(&1));
+        // The encoded snapshot carries the metric to the collector.
+        let d = NodeSnapshot::decode(&s.encode()).expect("decode");
+        assert_eq!(d.metrics.get("resumes_stored"), Some(&2));
         std::fs::remove_file(&db).ok();
         std::fs::remove_file(&log_path).ok();
     }

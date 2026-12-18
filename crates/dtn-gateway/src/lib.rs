@@ -263,7 +263,10 @@ pub fn contact_counted(
             direction: dtn_diagnostics::Direction::Outgoing,
             sent: counts.sent,
             received: counts.received,
-            ok: true,
+            resumes: counts.resumes,
+            // Phase 50: a lite contact that ended mid-transfer reports
+            // its counts flagged failed.
+            ok: !counts.failed,
             kind,
         };
         if let Err(e) = log.lock().unwrap().record(&rec) {
@@ -289,6 +292,7 @@ fn record_gateway_failure(log: Option<&Arc<Mutex<ContactLog>>>, addr: &str, kind
    
      sent: 0,
         received: 0,
+        resumes: 0,
         ok: false,
         kind,
     };
