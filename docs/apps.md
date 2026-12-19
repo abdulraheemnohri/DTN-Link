@@ -127,6 +127,35 @@ Honest scope of the FFI for attachments: the JSON conversation layers
 show the `[attachment: ...]` marker text; an FFI API for the bytes
 (native-side extract) is future work on the same boundary.
 
+## Transfer statistics (Phase 51)
+
+A real DTN app dashboard shows how the transport is doing, not just
+the chat. `App::transfer_stats(log_path)` reads the daemon's contact
+log (the same SQLite file `dtn-link doctor` reports; the CLI default
+is `<DTN_LINK_HOME>/contacts.db`) and returns per-peer aggregates,
+most recently contacted first:
+
+```rust
+for t in app.transfer_stats(std::path::Path::new("contacts.db"))? {
+    println!("{} contacts={} ok={} sent={} received={} resumes={}",
+             t.peer, t.contacts, t.successful, t.sent, t.received, t.resumes);
+}
+```
+
+`resumes` is the Phase 50 counter: how many interrupted transfers
+were stored as reactive fragments and later resumed with this peer —
+the number that tells an operator (or a user) how much reactive
+fragmentation is saving on flaky links. A peer with attempts but no
+success reports `unreachable()`. A missing log file (a fresh install
+before the first contact) yields an empty list, never an error, and
+nothing is ever written to the contact log through this surface;
+`render_transfer_stats` is the text rendering for frontends.
+
+The same data crosses the platform-shell boundary as
+`dtn_app_transfer_stats` (a JSON array with the same fields plus
+`unreachable`), declared in `dtn_app_ffi.h` and mirrored in the
+Android JNI shim as `Native.transferStats`.
+
 ## Honest scope
 
 - Text bodies are stored lossily-decoded UTF-8; arbitrary payloads are
