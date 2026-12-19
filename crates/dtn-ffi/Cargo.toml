@@ -19,4 +19,5 @@ jni = ["dep:jni"]
 dtn-app.workspace = true
 dtn-bpv7.workspace = true
 dtn-core.workspace = true
+dtn-diagnostics.workspace = true
 jni = { version = "0.21", optional = true }

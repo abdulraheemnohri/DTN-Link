@@ -18,6 +18,8 @@
 //!     `dtn_app_message_confirmed` — remote read receipts (Phase 24,
 //!     Phase 26 FFI surface)
 //!   * `dtn_app_last_error` / `dtn_string_free` — error + string protocol
+//!   * `dtn_app_transfer_stats` — per-peer transfer/resume
+//!     dashboard over the daemon contact log (Phase 51)
 //!
 //! Calling convention:
 //!   * Every function is safe to call with a NULL handle: it returns the
@@ -699,6 +701,61 @@ pub unsafe extern "C" fn dtn_app_extract_attachment(
 }
 
 // ---------------------------------------------------------------------------
+// Transfer-resume dashboard (Phase 51)
+// ---------------------------------------------------------------------------
+
+/// Per-peer transfer statistics from the daemon`s contact log (Phase
+/// 51): `log_path` is the SQLite contact-log file the daemon (and
+/// the gateway / federation contacts) record contacts into. Returns a
+/// JSON array, most recently contacted first:
+///
+///   [{"peer":"..","contacts":..,"successful":..,"last_contact":..,
+///     "sent":..,"received":..,"resumes":..,"unreachable":true|false}, ..]
+///
+/// A missing log file yields "[]" (nothing recorded yet — a fresh
+/// install before the first contact), not an error. Nothing is ever
+/// written to the contact log through this entry point. NULL on error.
+///
+/// # Safety
+/// `handle` and `log_path` must be a live handle / NUL-terminated
+/// UTF-8 C string, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn dtn_app_transfer_stats(
+    handle: *mut AppHandle,
+    log_path: *const c_char,
+) -> *mut c_char {
+    let path = match cstr_opt(log_path, "log_path") {
+        Some(p) => p,
+        None => return std::ptr::null_mut(),
+    };
+    let stats = match with_app(handle, |app| app.transfer_stats(std::path::Path::new(path))) {
+        Some(s) => s,
+        None => return std::ptr::null_mut(),
+    };
+    let items: Vec<String> = stats
+        .iter()
+        .map(|t| {
+            format!(
+                "{{\"peer\":{},\"contacts\":{},\"successful\":{},\"last_contact\":{},\"sent\":{},\"received\":{},\"resumes\":{},\"unreachable\":{}}}",
+                json_str(&t.peer),
+                t.contacts,
+                t.successful,
+                t.last_contact,
+                t.sent,
+                t.received,
+                t.resumes,
+                t.unreachable(),
+            )
+        })
+        .collect();
+    let json = format!("[{}]", items.join(","));
+    match CString::new(json) {
+        Ok(cs) => cs.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tests — the C ABI exercised end-to-end over the real node engine
 // ---------------------------------------------------------------------------
 
@@ -1113,5 +1170,80 @@ mod tests {
             assert!(dtn_app_extract_attachment(h, 1, std::ptr::null()).is_null());
             dtn_app_close(h);
         }
+    }
+
+    // -- Phase 51: transfer-resume dashboard ----------------------------------
+
+    fn write_contact_log(path: &str) {
+        let mut log = dtn_diagnostics::ContactLog::open(std::path::Path::new(path)).unwrap();
+        log.record(&dtn_diagnostics::ContactRecord {
+            peer: "dtn://bob".into(),
+            started_at: 1000,
+            direction: dtn_diagnostics::Direction::Outgoing,
+            sent: 3,
+            received: 0,
+            resumes: 2,
+            ok: false,
+            kind: dtn_diagnostics::Kind::Peer,
+        })
+        .unwrap();
+        log.record(&dtn_diagnostics::ContactRecord {
+            peer: "dtn://bob".into(),
+            started_at: 2000,
+            direction: dtn_diagnostics::Direction::Outgoing,
+            sent: 1,
+            received: 1,
+            resumes: 0,
+            ok: true,
+            kind: dtn_diagnostics::Kind::Peer,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn ffi_transfer_stats_json_surface() {
+        let db = tmp_db("tstats");
+        let log = tmp_db("tstats-contacts");
+        write_contact_log(&log);
+        unsafe {
+            let h = dtn_app_open(21, CString::new(db.as_str()).unwrap().as_ptr(), 0);
+            assert!(!h.is_null());
+            let p = CString::new(log.as_str()).unwrap();
+            let json = take_string(dtn_app_transfer_stats(h, p.as_ptr()));
+            assert!(json.starts_with('[') && json.ends_with(']'), "json: {json}");
+            assert!(json.contains("\"peer\":\"dtn://bob\""), "json: {json}");
+            assert!(json.contains("\"contacts\":2"));
+            assert!(json.contains("\"successful\":1"));
+            assert!(json.contains("\"last_contact\":2000"));
+            assert!(json.contains("\"sent\":4"));
+            assert!(json.contains("\"received\":1"));
+            assert!(json.contains("\"resumes\":2"), "json: {json}");
+            assert!(json.contains("\"unreachable\":false"));
+            dtn_app_close(h);
+        }
+        cleanup(&db);
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn ffi_transfer_stats_missing_log_is_empty_and_null_protocol() {
+        let db = tmp_db("tstats-missing");
+        let missing = tmp_db("tstats-no-log");
+        let _ = std::fs::remove_file(&missing);
+        unsafe {
+            // A missing contact log is an empty dashboard, not an error.
+            let h = dtn_app_open(22, CString::new(db.as_str()).unwrap().as_ptr(), 0);
+            assert!(!h.is_null());
+            let p = CString::new(missing.as_str()).unwrap();
+            assert_eq!(take_string(dtn_app_transfer_stats(h, p.as_ptr())), "[]");
+
+            // NULL protocol.
+            assert!(dtn_app_transfer_stats(std::ptr::null_mut(), p.as_ptr()).is_null());
+            assert!(last_error().contains("null app handle"));
+            assert!(dtn_app_transfer_stats(h, std::ptr::null()).is_null());
+            assert!(last_error().contains("log_path is null"));
+            dtn_app_close(h);
+        }
+        cleanup(&db);
     }
 }

@@ -401,6 +401,32 @@ pub extern "system" fn Java_link_dtn_shell_Native_pollInboxWithReceipts(
 }
 
 // ---------------------------------------------------------------------------
+// Transfer-resume dashboard (Phase 51)
+// ---------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "system" fn Java_link_dtn_shell_Native_transferStats(
+    mut env: JNIEnv,
+    _thiz: JClass,
+    handle: jlong,
+    log_path: JString,
+) -> jstring {
+    let Some(log_path) = cstr_arg(&mut env, &log_path, "log_path") else {
+        return std::ptr::null_mut();
+    };
+    match unsafe { crate::dtn_app_transfer_stats(handle_from_java(handle), log_path.as_ptr()) } {
+        p if p.is_null() => std::ptr::null_mut(),
+        p => {
+            let owned = unsafe { take_owned(p) };
+            match owned {
+                Some(s) => to_jstring(&mut env, &s),
+                None => std::ptr::null_mut(),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Error protocol
 // ---------------------------------------------------------------------------
 

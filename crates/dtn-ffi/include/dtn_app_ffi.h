@@ -113,6 +113,15 @@ int64_t dtn_app_send_file(dtn_app_handle *handle, const char *peer_uri,
 char *dtn_app_extract_attachment(dtn_app_handle *handle, int64_t message_id,
                                  const char *dest_dir);
 
+/* Transfer-resume dashboard (Phase 51). Reads the daemon contact log
+ * (SQLite, per-peer contact + Phase 50 resume counters) at log_path and
+ * returns a JSON array, most recently contacted first:
+ *   [{"peer":"..","contacts":..,"successful":..,"last_contact":..,
+ *     "sent":..,"received":..,"resumes":..,"unreachable":true|false}, ..]
+ * A missing log file yields "[]" (nothing recorded yet); NULL on error.
+ * The log is never written through this entry point. */
+char *dtn_app_transfer_stats(dtn_app_handle *handle, const char *log_path);
+
 #ifdef __cplusplus
 }
 #endif
