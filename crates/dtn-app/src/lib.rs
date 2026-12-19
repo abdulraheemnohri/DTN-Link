@@ -16,6 +16,9 @@
 //!     engine's pending inbox into conversation rows (marking the
 //!     bundles delivered in the store), so a GUI can call it on a
 //!     timer or after a daemon sync.
+//!   * **Transfer statistics (Phase 51)** — per-peer contact + resume
+//!     counters read from the daemon`s contact log, the data an app
+//!     dashboard needs to show transfer-resume state.
 //!
 //! The node engine keeps doing what it does best (store-carry-forward,
 //! dedup, expiry, security); the app layer only adds presentation
@@ -706,6 +709,60 @@ impl App {
         Ok(out)
     }
 
+    /// Per-peer transfer statistics from the daemon`s contact log
+    /// (Phase 51), most recently contacted first. `log_path` is the
+    /// SQLite file the daemon (and the gateway / federation contacts)
+    /// record contacts into; the CLI default is
+    /// `<DTN_LINK_HOME>/contacts.db`. A missing file means nothing has
+    /// been recorded yet (a fresh install before the first contact)
+    /// and yields an empty list, never an error. Nothing is ever
+    /// written to the contact log through this surface.
+    pub fn transfer_stats(&self, log_path: &Path) -> Result<Vec<TransferStat>, AppError> {
+        if !log_path.exists() {
+            return Ok(Vec::new());
+        }
+        let log = dtn_diagnostics::ContactLog::open(log_path)?;
+        let peers = log.summary()?;
+        Ok(peers
+            .into_iter()
+            .map(|p| TransferStat {
+                peer: p.peer,
+                contacts: p.contacts,
+                successful: p.successful,
+                last_contact: p.last_contact,
+                sent: p.total_sent,
+                received: p.total_received,
+                resumes: p.total_resumes,
+            })
+            .collect())
+    }
+
+    /// Text rendering of the transfer statistics for text frontends.
+    pub fn render_transfer_stats(&self, log_path: &Path) -> Result<String, AppError> {
+        let stats = self.transfer_stats(log_path)?;
+        let mut s = String::from("=== Transfer stats ===\n");
+        if stats.is_empty() {
+            s.push_str("(no contacts recorded yet)\n");
+        }
+        for t in &stats {
+            s.push_str(&format!(
+                "{}  contacts={} ok={} sent={} received={} resumes={}{}\n",
+                t.peer,
+                t.contacts,
+                t.successful,
+                t.sent,
+                t.received,
+                t.resumes,
+                if t.unreachable() {
+                    "  [NEVER SUCCEEDED]"
+                } else {
+                    ""
+                },
+            ));
+        }
+        Ok(s)
+    }
+
     /// Conversation-list rendering for text frontends (CLI, TUI).
     pub fn render_conversations(&self) -> Result<String, AppError> {
         let convs = self.conversations()?;
@@ -754,6 +811,30 @@ impl App {
             s.push_str(&format!("[{who}]{} {}\n", ack, m.body));
         }
         Ok(s)
+    }
+}
+
+/// Per-peer transfer statistics read from the node`s contact log
+/// (Phase 51). Aggregates the Phase 50 resume counters so app
+/// dashboards can show transfer-resume state next to the
+/// conversations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferStat {
+    pub peer: String,
+    pub contacts: usize,
+    pub successful: usize,
+    pub last_contact: u64,
+    pub sent: usize,
+    pub received: usize,
+    /// Reactive-fragment resume transfers recorded with this peer
+    /// (the Phase 50 counter, aggregated here in Phase 51).
+    pub resumes: usize,
+}
+
+impl TransferStat {
+    /// At least one contact attempt, none successful.
+    pub fn unreachable(&self) -> bool {
+        self.contacts > 0 && self.successful == 0
     }
 }
 
@@ -1364,5 +1445,107 @@ mod tests {
             assert_eq!(app.node.store.count().unwrap(), 0);
         }
         cleanup(&db);
+    }
+
+    // -- Phase 51: transfer-resume dashboard ---------------------------------
+
+    fn record_contact(
+        log: &mut dtn_diagnostics::ContactLog,
+        peer: &str,
+        started_at: u64,
+        sent: usize,
+        received: usize,
+        resumes: usize,
+        ok: bool,
+    ) {
+        log.record(&dtn_diagnostics::ContactRecord {
+            peer: peer.into(),
+            started_at,
+            direction: dtn_diagnostics::Direction::Outgoing,
+            sent,
+            received,
+            resumes,
+            ok,
+            kind: dtn_diagnostics::Kind::Peer,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn transfer_stats_read_the_contact_log_with_resumes() {
+        let node_db = tmp_db("stats");
+        let log_path = tmp_db("stats-contacts");
+        {
+            let mut log = dtn_diagnostics::ContactLog::open(&log_path).unwrap();
+            // An interrupted contact whose tail was stored as a
+            // reactive fragment (Phase 50 semantics), then a good one.
+            record_contact(&mut log, "dtn://bob", 1000, 3, 0, 2, false);
+            record_contact(&mut log, "dtn://bob", 2000, 1, 1, 0, true);
+            // A peer that never succeeded.
+            record_contact(&mut log, "dtn://carol", 3000, 0, 0, 0, false);
+        }
+        let app = App::open(51, &node_db, Strategy::Epidemic).unwrap();
+        let stats = app.transfer_stats(&log_path).unwrap();
+        assert_eq!(stats.len(), 2, "most recently contacted first");
+
+        let bob = stats.iter().find(|t| t.peer == "dtn://bob").unwrap();
+        assert_eq!(bob.contacts, 2);
+        assert_eq!(bob.successful, 1);
+        assert_eq!(bob.last_contact, 2000);
+        assert_eq!(bob.sent, 4);
+        assert_eq!(bob.received, 1);
+        assert_eq!(bob.resumes, 2, "the Phase 50 resume counter aggregates");
+        assert!(!bob.unreachable());
+
+        let carol = stats.iter().find(|t| t.peer == "dtn://carol").unwrap();
+        assert!(carol.unreachable(), "only-failed peer must be unreachable");
+        assert_eq!(carol.resumes, 0);
+
+        let text = app.render_transfer_stats(&log_path).unwrap();
+        assert!(text.contains("dtn://bob"));
+        assert!(text.contains("resumes=2"));
+        assert!(text.contains("[NEVER SUCCEEDED]"));
+
+        // A missing log file is an empty dashboard, not an error.
+        let missing = tmp_db("stats-missing");
+        let _ = std::fs::remove_file(&missing);
+        assert!(app.transfer_stats(&missing).unwrap().is_empty());
+        assert!(app
+            .render_transfer_stats(&missing)
+            .unwrap()
+            .contains("(no contacts recorded yet)"));
+
+        cleanup(&node_db);
+        let _ = std::fs::remove_file(&log_path);
+    }
+
+    #[test]
+    fn transfer_stats_persist_across_app_reopen() {
+        let node_db = tmp_db("stats-persist");
+        let log_path = tmp_db("stats-persist-contacts");
+        {
+            let mut log = dtn_diagnostics::ContactLog::open(&log_path).unwrap();
+            record_contact(&mut log, "dtn://bob", 1000, 2, 0, 1, true);
+        }
+        {
+            let app = App::open(52, &node_db, Strategy::Epidemic).unwrap();
+            assert_eq!(app.transfer_stats(&log_path).unwrap()[0].resumes, 1);
+        }
+        // The same log read through a fresh App instance (the daemon
+        // may write between reads; nothing here mutates it).
+        {
+            let app = App::open(52, &node_db, Strategy::Epidemic).unwrap();
+            assert_eq!(app.transfer_stats(&log_path).unwrap()[0].resumes, 1);
+            assert_eq!(
+                dtn_diagnostics::ContactLog::open(&log_path)
+                    .unwrap()
+                    .count()
+                    .unwrap(),
+                1,
+                "transfer_stats never writes to the contact log"
+            );
+        }
+        cleanup(&node_db);
+        let _ = std::fs::remove_file(&log_path);
     }
 }

@@ -8,5 +8,6 @@ description = "DTN-Link platform application layer: conversations, contacts and 
 [dependencies]
 dtn-bpv7.workspace = true
 dtn-core.workspace = true
+dtn-diagnostics.workspace = true
 dtn-storage.workspace = true
 rusqlite.workspace = true
