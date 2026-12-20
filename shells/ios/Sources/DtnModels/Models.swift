@@ -49,7 +49,32 @@ public struct Conversation: Equatable {
     }
 }
 
-public enum DtnJsonError: Error, CustomStringConvertible {
+public struct TransferStat: Equatable {
+    public let peer: String
+    public let contacts: Int64
+    public let successful: Int64
+    /// Unix seconds of the last contact.
+    public let lastContact: Int64
+    public let sent: Int64
+    public let received: Int64
+    /// Interrupted transfers stored as reactive fragments and resumed.
+    public let resumes: Int64
+    public let unreachable: Bool
+
+    public static func parse(_ json: String, source: String = "transfer_stats") throws -> [TransferStat] {
+        guard let data = json.data(using: .utf8) else {
+            throw DtnJsonError.invalidUTF8(source: source)
+        }
+        do {
+            return try JSONDecoder().decode([TransferStatJSON].self, from: data)
+                .map(\.value)
+        } catch {
+            throw DtnJsonError.malformed(source: source, underlying: error)
+        }
+    }
+}
+
+
     case invalidUTF8(source: String)
     case malformed(source: String, underlying: Error)
 
@@ -88,5 +113,22 @@ struct ConversationJSON: Decodable {
     var value: Conversation {
         Conversation(peer: peer, lastBody: last_body, lastAt: last_at,
                      unread: unread, total: total)
+    }
+}
+
+struct TransferStatJSON: Decodable {
+    let peer: String
+    let contacts: Int64
+    let successful: Int64
+    let last_contact: Int64
+    let sent: Int64
+    let received: Int64
+    let resumes: Int64
+    let unreachable: Bool
+
+    var value: TransferStat {
+        TransferStat(peer: peer, contacts: contacts, successful: successful,
+                     lastContact: last_contact, sent: sent, received: received,
+                     resumes: resumes, unreachable: unreachable)
     }
 }

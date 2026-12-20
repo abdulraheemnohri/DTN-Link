@@ -43,6 +43,9 @@ object Native {
     external fun addContact(handle: Long, alias: String, eid: String): Int
     external fun resolveContact(handle: Long, alias: String): String?
 
-    // Error protocol (library-owned string, never freed here).
+    // Error protocol (library-owned string, never freed here).    // Transfer-resume dashboard (Phase 51 FFI surface).
+    external fun transferStats(handle: Long, logPath: String): String?
+
+
     external fun lastError(): String?
 }

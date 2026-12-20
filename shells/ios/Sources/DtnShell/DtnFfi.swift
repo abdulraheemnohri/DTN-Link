@@ -137,7 +137,22 @@ public final class DtnFfi {
         }
     }
 
-    public var ffiHandle: OpaquePointer { handle }
+    /// Per-peer contact + transfer-resume aggregates from the daemon
+    /// contact log at `logPath` (most recently contacted first). A
+    /// missing log file yields an empty list; the log is never written
+    /// through this call.
+    public func transferStats(logPath: String) throws -> [TransferStat] {
+        let json: String = try withString("transfer_stats") {
+            guard let c = logPath.withCString({ dtn_app_transfer_stats(self.ffiHandle, $0) }) else {
+                return nil
+            }
+            defer { dtn_string_free(c) }
+            return String(cString: c)
+        }
+        return try TransferStat.parse(json, source: "transfer_stats")
+    }
+
+
 
     // MARK: helpers
 

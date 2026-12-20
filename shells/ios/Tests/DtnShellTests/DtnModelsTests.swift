@@ -100,7 +100,51 @@ final class DtnModelsTests: XCTestCase {
         XCTAssertThrowsError(try Conversation.parse("null"))
     }
 
-    // MARK: error description stability
+    // MARK: transfer stats (Phase 52)
+
+    func testParseTransferStatsShapeAndOrder() throws {
+        let json = """
+        [{"peer":"dtn://gateway","contacts":12,"successful":10,"last_contact":1710000200,
+          "sent":45,"received":30,"resumes":2,"unreachable":false},
+         {"peer":"dtn://far-node","contacts":3,"successful":0,"last_contact":1710000000,
+          "sent":1,"received":0,"resumes":1,"unreachable":true}]
+        """
+        let stats = try TransferStat.parse(json)
+        XCTAssertEqual(stats.count, 2)
+        XCTAssertEqual(stats[0].peer, "dtn://gateway")
+        XCTAssertEqual(stats[0].contacts, 12)
+        XCTAssertEqual(stats[0].successful, 10)
+        XCTAssertEqual(stats[0].lastContact, 1_710_000_200)
+        XCTAssertEqual(stats[0].sent, 45)
+        XCTAssertEqual(stats[0].received, 30)
+        XCTAssertEqual(stats[0].resumes, 2)
+        XCTAssertEqual(stats[0].unreachable, false)
+        XCTAssertEqual(stats[1].unreachable, true)
+        // Most-recently-contacted-first ordering preserved.
+        XCTAssertTrue(stats[0].lastContact > stats[1].lastContact)
+    }
+
+    func testParseTransferStatsEmptyArray() throws {
+        XCTAssertEqual(try TransferStat.parse("[]"), [])
+    }
+
+    func testParseTransferStatsMissingFieldFailsClosed() {
+        // the unreachable flag is missing -> fail closed
+        let json = """
+        [{"peer":"dtn://x","contacts":1,"successful":1,"last_contact":1,
+          "sent":1,"received":1,"resumes":1}]
+        """
+        XCTAssertThrowsError(try TransferStat.parse(json)) { error in
+            XCTAssertTrue(error is DtnJsonError)
+        }
+    }
+
+    func testParseTransferStatsGarbageFailsClosed() {
+        XCTAssertThrowsError(try TransferStat.parse("not json at all"))
+        XCTAssertThrowsError(try TransferStat.parse("[]trailing"))
+    }
+
+
 
     func testErrorDescriptions() {
         XCTAssertEqual(DtnJsonError.invalidUTF8(source: "history").description,

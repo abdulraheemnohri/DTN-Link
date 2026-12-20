@@ -1,3 +1,42 @@
+## 0.51.0 (2026-12-20)
+
+Phase 52 — the Phase 51 transfer-resume dashboard wired into the
+platform shells, so the resume state actually renders on every
+frontend:
+
+- Android shell: `Native.transferStats` JNI declaration (matching the
+  Phase 51 jni_shim symbol), `DtnFfi.transferStats(logPath)` on the
+  safe handle wrapper, and `Messages.parseTransferStats` with the
+  typed `TransferStat` model over the exact FFI JSON shape (peer,
+  contacts, successful, last_contact, sent, received, resumes,
+  unreachable); JVM tests for the shape, ordering, the empty-array
+  case and fail-closed malformed input.
+- iOS shell: the CDtnFfi copy of dtn_app_ffi.h synced with the Phase
+  51 `dtn_app_transfer_stats` declaration, `TransferStat` in
+  DtnModels (strict decoding, fails closed),
+  `DtnFfi.transferStats(logPath:)` over the C ABI with the usual
+  `dtn_string_free` discipline, Swift model tests mirroring the
+  Android suite.
+- Desktop shell: `dtn-shell /stats <contacts.db>` renders the
+  per-peer contact/transfer/resume table (unreachable peers marked);
+  the dtn-ffi self test covers the new ABI surface (missing log = [],
+  NULL log path = recorded error).
+- docs/apps.md Phase 52 section; workspace 0.51.0.
+
+## 0.50.0 (2026-12-19)
+
+Phase 51 — transfer-resume dashboard over the app engine and the FFI:
+
+- dtn-app: `TransferStat` + `App::transfer_stats(log_path)` /
+  `render_transfer_stats` read the daemon contact log (Phase 50
+  per-peer contact + resume counters, most recently contacted first);
+  a missing log file is an empty dashboard, the log is never written
+  through this surface.
+- dtn-ffi: `dtn_app_transfer_stats(handle, log_path)` C ABI entry
+  point (JSON array, `dtn_app_ffi.h` declared) with JNI shim parity
+  (`Native.transferStats`); dtn-ffi gains the dtn-diagnostics
+  dependency. Two new C-ABI tests over a real contact log.
+
 ## 0.49.0 (2026-12-18)
 
 Phase 50 — transfer-resume state surfaced in the management plane:

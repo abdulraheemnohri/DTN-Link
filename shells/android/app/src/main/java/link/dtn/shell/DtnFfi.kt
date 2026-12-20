@@ -107,6 +107,19 @@ class DtnFfi private constructor(private val handle: Long) : AutoCloseable {
         return Native.resolveContact(handle, alias)
     }
 
+    /**
+     * Per-peer contact + transfer-resume aggregates read from the daemon
+     * contact log (SQLite) at [logPath], most recently contacted first.
+     * A missing log file yields an empty dashboard; the log is never
+     * written through this call.
+     */
+    fun transferStats(logPath: String): List<TransferStat> {
+        requireOpen()
+        val json = Native.transferStats(handle, logPath)
+            ?: throw DtnFfiException(Native.lastError() ?: "dtn_app_transfer_stats failed")
+        return Messages.parseTransferStats(json)
+    }
+
     override fun close() {
         if (!closed) {
             closed = true

@@ -34,6 +34,7 @@ out on the next sync; run `dtn-link daemon --db /tmp/node-1.db --listen
     /read <alias|eid>        mark a conversation read
     /unread                  total unread
     /poll                    drain delivered bundles into conversations
+    /stats <contacts.db>     transfer/resume dashboard (daemon contact log)
     /quit
 
 Inside a conversation a bare line sends a message. Aliases resolve
@@ -53,6 +54,18 @@ and bare node names also work.
   alias, rejection of invalid EID URIs, conversation/unread state,
   poll idempotency, the full NULL-argument error protocol, and state
   persistence across a reopen of the database.
+
+## Transfer/resume dashboard (Phase 52)
+
+`/stats <contacts.db>` reads the daemon contact log (the same SQLite
+file `dtn-link doctor` reports; the CLI default is
+`<DTN_LINK_HOME>/contacts.db`) through the Phase 51
+`dtn_app_transfer_stats` C ABI and renders the per-peer table:
+contacts, successful contacts, bundles sent/received, the Phase 50
+resume counter (interrupted transfers saved by reactive
+fragmentation) and an `unreach` marker for peers with attempts but no
+success. A missing log file prints "(no contacts recorded in that log
+yet)"; nothing is ever written to the log through the shell.
 
 ## Honest scope
 

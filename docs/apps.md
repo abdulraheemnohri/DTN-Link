@@ -156,6 +156,31 @@ The same data crosses the platform-shell boundary as
 `unreachable`), declared in `dtn_app_ffi.h` and mirrored in the
 Android JNI shim as `Native.transferStats`.
 
+## Transfer statistics in the platform shells (Phase 52)
+
+Since Phase 52 every platform shell renders the dashboard over that
+one C ABI, with no per-platform reimplementation of the semantics:
+
+- Android: `Native.transferStats` (the JNI declaration matching the
+  Phase 51 shim symbol), `DtnFfi.transferStats(logPath)` on the safe
+  handle wrapper, and `Messages.parseTransferStats` with the typed
+  `TransferStat` model (missing `unreachable` fails closed, never
+  guessed). JVM unit tests pin the exact wire shape, the
+  most-recently-contacted-first ordering and the fail-closed contract.
+- iOS: the `CDtnFfi` copy of `dtn_app_ffi.h` is synced with the
+  Phase 51 declaration; `TransferStat` lives in `DtnModels` with
+  strict `Codable` decoding and `DtnFfi.transferStats(logPath:)`
+  bridges the C ABI with the usual `dtn_string_free` discipline.
+  Swift model tests mirror the Android suite.
+- Desktop: `dtn-shell /stats <contacts.db>` renders the per-peer
+  table (contacts, ok, sent, recv, resumes, up/unreach, last contact);
+  the `dtn-ffi` self test exercises the ABI surface end to end
+  (a missing log is `[]`, a NULL log path is a recorded error).
+
+All three consume the same JSON shape, so adding a field to the FFI
+output is a one-header, three-parser change with tests already
+guarding each one.
+
 ## Honest scope
 
 - Text bodies are stored lossily-decoded UTF-8; arbitrary payloads are

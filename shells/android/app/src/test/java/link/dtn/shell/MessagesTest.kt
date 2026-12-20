@@ -109,4 +109,49 @@ class MessagesTest {
             }
         }
     }
-}
+
+    @Test
+    fun parsesTransferStatsDashboard() {
+        val json = "[" +
+            "{\"peer\":\"dtn://gateway\",\"contacts\":12,\"successful\":10," +
+            "\"last_contact\":1710000200,\"sent\":45,\"received\":30," +
+            "\"resumes\":2,\"unreachable\":false}," +
+            "{\"peer\":\"dtn://far\",\"contacts\":3,\"successful\":0," +
+            "\"last_contact\":1710000000,\"sent\":1,\"received\":0," +
+            "\"resumes\":1,\"unreachable\":true}" +
+            "]"
+        val stats = Messages.parseTransferStats(json)
+        assertEquals(2, stats.size)
+        with(stats[0]) {
+            assertEquals("dtn://gateway", peer)
+            assertEquals(12L, contacts)
+            assertEquals(10L, successful)
+            assertEquals(1710000200L, lastContact)
+            assertEquals(45L, sent)
+            assertEquals(30L, received)
+            assertEquals(2L, resumes)
+            assertEquals(false, unreachable)
+        }
+        assertEquals(true, stats[1].unreachable)
+        // Most-recently-contacted-first ordering is FFI output; kept as is.
+        assertTrue(stats[0].lastContact > stats[1].lastContact)
+    }
+
+    @Test
+    fun emptyTransferStatsParseToEmptyList() {
+        assertTrue(Messages.parseTransferStats("[]").isEmpty())
+    }
+
+    @Test
+    fun malformedTransferStatsFailClosed() {
+        // missing the unreachable field -> fail closed, never guessed
+        val bad = "[{\"peer\":\"dtn://x\",\"contacts\":1,\"successful\":1," +
+            "\"last_contact\":1,\"sent\":1,\"received\":1,\"resumes\":1}]"
+        try {
+            Messages.parseTransferStats(bad)
+            org.junit.Assert.fail("expected a JSONException for a truncated stat row")
+        } catch (expected: org.json.JSONException) {
+            // fail closed, like the desktop shell's json.c reader
+        }
+    }
+}}

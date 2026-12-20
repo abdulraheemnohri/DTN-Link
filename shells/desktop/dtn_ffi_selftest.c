@@ -10,7 +10,7 @@
  *     unread badge (outbound is born read), poll idempotency ("[]")
  *   - error protocol: NULL handle / NULL strings / bad EID URI are
  *     reported errors, never crashes
- *   - persistence: reopen the same db keeps contacts + messages
+ *   - transfer stats (Phase 52): missing log = [], NULL path = error
  *
  * Inbound delivery is covered by the Rust-side dtn-ffi tests (which
  * carry a real bundle between two node engines); the ABI alone can't
@@ -156,6 +156,17 @@ int main(void) {
     dtn_app_close(NULL);
     dtn_string_free(NULL);
     CHECK(1, "close(NULL) and dtn_string_free(NULL) are no-ops");
+
+    /* ---- transfer stats (Phase 51/52 ABI surface) -------------------- */
+    char logpath[600];
+    snprintf(logpath, sizeof logpath, "%s.contacts-missing", dba);
+    remove(logpath);
+    char *stats = take(dtn_app_transfer_stats(a, logpath));
+    CHECK(stats && strcmp(stats, "[]") == 0,
+          "transfer stats over a missing contact log are []");
+    free(stats);
+    CHECK(dtn_app_transfer_stats(a, NULL) == NULL,
+          "transfer stats with a NULL log path reports an error");
 
     /* ---- persistence across reopen ---------------------------------- */
     free(eid_a);

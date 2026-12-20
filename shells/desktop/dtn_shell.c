@@ -29,7 +29,7 @@
  *     /add <alias> <eid>   add or re-point a contact alias
  *     /read <alias|eid>    mark a conversation read
  *     /unread              total unread
- *     /poll                drain delivered bundles into conversations
+ *     /stats <log-path>    transfer/resume dashboard (daemon contact log)
  *     /quit
  */
 
@@ -147,6 +147,46 @@ static void cmd_conversations(void) {
     dtn_string_free(json);
 }
 
+/* /stats <log-path> — the Phase 51 transfer-resume dashboard read
+ * from the daemon contact log (SQLite) at the given path. */
+static void cmd_transfer_stats(const char *rest) {
+    if (!rest || !*rest) {
+        printf("stats: log path required (/stats <contacts.db>)\n");
+        return;
+    }
+    char *json = dtn_app_transfer_stats(app, rest);
+    if (!json) {
+        print_error();
+        return;
+    }
+    size_t n = dtn_json_count(json);
+    if (n == 0) {
+        printf("(no contacts recorded in that log yet)\n");
+        dtn_string_free(json);
+        return;
+    }
+    printf("%-28s %8s %6s %6s %6s %7s %-8s %s\n",
+           "peer", "contacts", "ok", "sent", "recv", "resumes", "state", "last");
+    for (size_t i = 0; i < n; i++) {
+        char *peer = dtn_json_get(json, i, "peer");
+        char *last = dtn_json_get(json, i, "last_contact");
+        char *unreach = dtn_json_get(json, i, "unreachable");
+        long long contacts = ll_of(dtn_json_get(json, i, "contacts"));
+        long long ok = ll_of(dtn_json_get(json, i, "successful"));
+        long long sent = ll_of(dtn_json_get(json, i, "sent"));
+        long long recvd = ll_of(dtn_json_get(json, i, "received"));
+        long long resumes = ll_of(dtn_json_get(json, i, "resumes"));
+        int down = unreach && strcmp(unreach, "true") == 0;
+        printf("%-28s %8lld %6lld %6lld %6lld %7lld %-8s %s\n",
+               peer ? peer : "?", contacts, ok, sent, recvd, resumes,
+               down ? "unreach" : "up", last ? last : "?");
+        free(peer);
+        free(last);
+        free(unreach);
+    }
+    dtn_string_free(json);
+}
+
 static void open_chat(const char *arg) {
     char *eid = resolve_peer(arg);
     if (!eid) {
@@ -194,6 +234,7 @@ static void cmd_help(void) {
            "  /read <alias|eid>        mark a conversation read\n"
            "  /unread                  total unread\n"
            "  /poll                    drain delivered bundles in\n"
+           "  /stats <contacts.db>     transfer/resume dashboard\n"
            "  /quit                    leave\n"
            "inside a conversation a bare line sends a message.\n");
 }
@@ -310,6 +351,8 @@ static void handle_command(char *line) {
         if (unread > 0) {
             printf("unread total: %lld\n", unread);
         }
+    } else if (strcmp(cmd, "/stats") == 0) {
+        cmd_transfer_stats(rest);
     } else if (strcmp(cmd, "/quit") == 0 || strcmp(cmd, "/exit") == 0) {
         chat_open = -1;
     } else {
