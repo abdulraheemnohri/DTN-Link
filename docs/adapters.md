@@ -140,6 +140,57 @@ The 200 ms port timeout makes a silent radio return a TimedOut error;
 retry periodically — a missed contact now is a delivered bundle later.
 That is the whole point of delay-tolerant networking.
 
+## MTU segmentation (mtu)
+
+A LoRa radio accepts only a few hundred bytes per transmission, while
+a bundle's wire encoding is routinely larger. `MtuCodec` wraps any
+FrameCodec so the contact exchange runs unchanged:
+
+```rust
+use dtn_transport::{exchange_framed, KissCodec, mtu::MtuCodec};
+
+// No KISS data frame carries more than 222 payload bytes.
+let mut codec = MtuCodec::new(Box::new(KissCodec::new()), 222)?;
+exchange_framed(&node, &mut stream, &mut codec)?;
+```
+
+Payloads that fit inside the MTU travel as one unsegmented frame;
+larger payloads split into first / more* / last link frames tagged
+with a per-payload sequence number and are reassembled on the
+receive side before the exchange sees them. The MTU bounds the
+payload the wrapped codec receives per link frame; the wrapped
+codec's own overhead (KISS delimiters and escaping) still applies on
+the wire, so size the MTU with headroom below the radio's hard
+frame limit.
+
+Fragment protocol violations are fail-closed: an orphan
+continuation, a restart while a payload is mid-reassembly, a
+sequence mismatch, an unknown tag, a frame shorter than the
+two-byte header, or a reassembly past the ceiling (MAX_FRAME by
+default) abort the exchange instead of delivering half a bundle. A
+completed reassembly resets the state, so back-to-back segmented
+payloads stream cleanly.
+
+## LoRa contacts (lora)
+
+```rust
+// One full contact over any byte stream carrying KISS frames
+// (LoRa TNC, serial radio modem); bundles are segmented to the
+// radio MTU and reassembled by the peer:
+let peer = dtn_transport::lora::exchange_mtu(&node, &mut stream, 222)?;
+let peer = dtn_transport::lora::exchange(&node, &mut stream)?; // default 222
+
+// With cargo feature "serial", over a real LoRa TNC on a serial
+// port, retrying while the radio is out of range or asleep:
+let peer = dtn_transport::lora::contact_with_retry(
+    &node, "/dev/ttyUSB0", 115200, 30, std::time::Duration::from_millis(500))?;
+```
+
+`retry` is shared with the Bluetooth adapter: connection-level
+failures are retried, protocol-level errors are reported
+immediately, and a retried contact cannot duplicate bundles (the
+node engine dedups on source EID + creation timestamp).
+
 ## Testing adapters
 
 dtn_transport::duplex::pair() returns two connected in-memory byte
@@ -155,7 +206,14 @@ test suite covers:
   (delivery, late-owner retry, sequential members, error reporting),
 * Bluetooth RFCOMM contact over a byte link plus retry semantics
   (transient-failure recovery, immediate protocol errors, exhausted
-  retries).
+  retries),
+* MTU segmentation over both inners: exact split/reassembly, wire
+  frames within the MTU, fail-closed fragment rules (orphan
+  continuation, double first, sequence mismatch, unknown and short
+  frames, reassembly ceiling, state reset), back-to-back payloads,
+  end-of-batch passthrough,
+* LoRa contacts with multi-MTU bundles over in-memory and real TCP
+  links (two-way delivery, tiny and default MTUs).
 
 ## Honest scope
 

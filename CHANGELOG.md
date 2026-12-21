@@ -1,3 +1,32 @@
+## 0.52.0 (2026-12-21)
+
+Phase 53 — MTU-aware LoRa/serial transport: off-grid nodes without
+TCP/IP now carry full bundles over small-frame radios.
+
+- dtn-transport::mtu: `MtuCodec` wraps any FrameCodec so no link
+  frame exceeds the radio's payload budget — payloads that fit
+  travel unsegmented; larger ones split into first/more/last frames
+  tagged with a per-payload sequence number and are reassembled on
+  the receive side before the exchange sees them. Fail-closed:
+  fragment protocol violations (orphan continuation,
+  mid-reassembly restart, sequence mismatch, unknown tag, short
+  frame, oversized reassembly) abort the exchange instead of
+  delivering half a bundle; the reassembly ceiling defaults to
+  MAX_FRAME and resets after each completed payload.
+- dtn-transport::lora: `exchange_mtu` / `exchange` run the
+  standard KISS contact over any byte stream carrying KISS frames
+  with every bundle segmented to the radio MTU (default 222 bytes);
+  `retry` re-exported for intermittent radios; with the "serial"
+  feature, `contact` / `contact_with_retry` open real LoRa TNC /
+  radio-modem serial ports.
+- 14 new tests (codec segmentation/reassembly over KISS and
+  length-prefix inners, wire MTU bounds, fail-closed fragment
+  rules, back-to-back payloads, end-of-batch passthrough, two-way
+  LoRa contacts with multi-MTU bundles over memory and real TCP
+  links).
+- docs/adapters.md MTU + LoRa sections; architecture roadmap Done/
+  Next; workspace 0.52.0.
+
 ## 0.51.0 (2026-12-20)
 
 Phase 52 — the Phase 51 transfer-resume dashboard wired into the

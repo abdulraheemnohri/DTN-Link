@@ -21,6 +21,12 @@
 //!   such as /dev/rfcomm0.
 //! * serial (cargo feature "serial") — real serial-port glue via
 //!   the serialport crate for LoRa TNC / radio-modem hardware.
+//! * mtu — MTU-aware segmentation over any codec: payloads above the
+//!   link MTU split into tagged first/more/last frames and reassemble
+//!   on the receive side (LoRa and other small-frame radios).
+//! * lora — LoRa/serial-modem contacts: KISS + MTU-aware exchange
+//!   (exchange_mtu) over any byte stream, retry for intermittent
+//!   radios, and (feature "serial") real serial ports.
 //! * wifi_direct — Wi-Fi Direct group glue: the group owner listens
 //!   on TCP (GroupOwner) and members connect (contact_owner and a
 //!   retrying variant for groups that are still forming).
@@ -32,6 +38,8 @@
 pub mod bluetooth;
 pub mod duplex;
 pub mod kiss;
+pub mod lora;
+pub mod mtu;
 #[cfg(feature = "serial")]
 pub mod serial;
 pub mod wifi_direct;
