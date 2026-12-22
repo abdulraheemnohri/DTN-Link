@@ -533,6 +533,103 @@ fn main() {
             };
             dtn_daemon::run(cfg).expect("daemon failed");
         }
+        Some("lora") => {
+            // Phase 54: usage: dtn-link lora <device>[@baud] [mtu] [--insecure]
+            // One contact over a LoRa TNC / serial radio-modem link,
+            // reusing the daemon's contact protocol (KISS framing +
+            // MTU segmentation, hello-key TOFU, signed bundles) and
+            // its contact log — exactly the surface a TCP peer gets.
+            let spec = match args.get(1) {
+                Some(s) => s.clone(),
+                None => {
+                    eprintln!(
+                        "usage:\n  dtn-link lora <device>[@baud] [mtu] [--insecure]\n\nDials one contact over a LoRa TNC / serial radio modem, e.g.\n  dtn-link lora /dev/ttyUSB0@9600 222"
+                    );
+                    std::process::exit(2);
+                }
+            };
+            let mtu_arg: Option<usize> = args.get(2).and_then(|s| s.parse().ok());
+            let insecure = args.iter().any(|a| a == "--insecure");
+            let mut link = match dtn_daemon::lora::parse_lora_peer(&format!("lora://{spec}")) {
+                Some(l) => l,
+                None => {
+                    eprintln!(
+                        "error: '{spec}' is not a valid LoRa link spec (expected <device>[@baud])"
+                    );
+                    std::process::exit(2);
+                }
+            };
+            if let Some(m) = mtu_arg {
+                link.mtu = m;
+            }
+            let sec = if insecure {
+                None
+            } else {
+                let mut home = dtn_home();
+                home.push("keys.db");
+                let kr = dtn_keyring::Keyring::open(&home).expect("open keyring");
+                Some(dtn_daemon::SecurityCtx {
+                    keyring: std::sync::Arc::new(std::sync::Mutex::new(kr)),
+                    sign_outbound: true,
+                    enforce_tofu: true,
+                    pending_rotation: None,
+                })
+            };
+            let log = {
+                let mut home = dtn_home();
+                home.push("contacts.db");
+                match dtn_diagnostics::ContactLog::open(&home) {
+                    Ok(l) => Some(std::sync::Arc::new(std::sync::Mutex::new(l))),
+                    Err(e) => {
+                        eprintln!("contact log disabled ({e})");
+                        None
+                    }
+                }
+            };
+            let node = std::sync::Arc::new(std::sync::Mutex::new(
+                Node::open(1, &db_path(), Strategy::Epidemic).expect("failed to open node"),
+            ));
+            #[cfg(feature = "lora")]
+            {
+                match dtn_transport::serial::open(&link.device, link.baud) {
+                    Ok(mut port) => {
+                        match dtn_daemon::lora::lora_contact_logged(
+                            &node,
+                            sec.as_ref(),
+                            &mut port,
+                            link.mtu,
+                            &log,
+                        ) {
+                            Ok((peer, counts)) => println!(
+                                "LoRa contact with {} ({} baud, mtu {}): peer {}, sent {}, received {}",
+                                link.device,
+                                link.baud,
+                                link.mtu,
+                                peer.as_uri(),
+                                counts.sent,
+                                counts.received
+                            ),
+                            Err(e) => {
+                                eprintln!("error: LoRa contact with {} failed: {e}", link.device);
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("error: LoRa device {} unavailable: {e}", link.device);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            #[cfg(not(feature = "lora"))]
+            {
+                let _ = (&node, &sec, &log, &link);
+                eprintln!(
+                    "error: this binary was built without the \"lora\" cargo feature; rebuild with --features lora"
+                );
+                std::process::exit(2);
+            }
+        }
         Some("verify") => {
             // usage: dtn-link verify [pubkey-32-byte-hex]   (bundle bytes on stdin)
             // Without a pubkey argument, the trusted key for the bundle's

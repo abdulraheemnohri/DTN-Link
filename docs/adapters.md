@@ -191,6 +191,47 @@ failures are retried, protocol-level errors are reported
 immediately, and a retried contact cannot duplicate bundles (the
 node engine dedups on source EID + creation timestamp).
 
+## LoRa contacts in the daemon and CLI (dtn-daemon + dtn-link lora)
+
+A LoRa link is not a TCP socket: it is a slow, half-duplex,
+small-frame byte stream. The daemon puts serial radio links on
+exactly the same path as TCP peers — the same contact protocol
+(EID greeting, optional Ed25519 hello key + signed rotation, TOFU
+learning, epidemic suppression, counted send/receive loops with the
+contact-log write) runs over KISS framing with MTU segmentation.
+
+The daemon recognizes `lora://<device>[@<baud>][?mtu=<n>]` peer
+addresses, so radio links dial like any other peer with no new
+configuration plumbing:
+
+    dtn-link daemon --peers lora:///dev/ttyUSB0@9600?mtu=222,10.0.0.2:4556 --interval 30
+
+The device is an OS serial path (it may contain slashes); baud and
+MTU are optional and default to 115200 baud and the 222-byte radio
+budget. A peer below the segmentation minimum keeps the default
+MTU, fail-closed. Built without the `lora` cargo feature the link
+is skipped with a fail-closed log entry instead of silently
+pretending to dial.
+
+For a one-shot contact without a long-running daemon:
+
+    dtn-link lora /dev/ttyUSB0@9600 222          # secured (keyring + TOFU on)
+    dtn-link lora /dev/ttyAMA0 --insecure        # plaintext link
+
+The `dtn-link lora` command parses the same link spec, opens the
+serial port, runs one contact through `dtn_daemon::lora::lora_
+contact_logged` (the shared daemon/CLI entry point) and prints the
+peer EID with the sent/received counters; the contact log records
+the attempt either way.
+
+Honest scope: the radio path has no per-segment acknowledgements
+and no progressive-write accounting, so an interrupted transfer is
+not stored as a reactive-fragment resume here (the TCP-lite and
+TCPCLv4 paths keep that behavior); the peer engine dedups on
+(source EID, creation timestamp), so a repeated full send is safe.
+Both sides of a contact must agree on security configuration,
+exactly as on the TCPCL-lite path.
+
 ## Testing adapters
 
 dtn_transport::duplex::pair() returns two connected in-memory byte

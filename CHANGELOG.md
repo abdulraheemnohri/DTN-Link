@@ -1,3 +1,42 @@
+## 0.53.0 (2026-12-22)
+
+Phase 54 — LoRa contacts in the daemon and CLI: off-grid nodes now
+dial serial radio links through the same contact path as TCP peers.
+
+- dtn-daemon::lora: `exchange_lora_counted` runs the full TCPCL-lite
+  contact protocol (EID greeting, optional Ed25519 hello-key TOFU
+  learning + signed key-rotation announcement, epidemic suppression,
+  counted send/receive loops, fragment-aware receive) over KISS
+  framing with MTU segmentation (dtn-transport::mtu::MtuCodec), so
+  any bundle size crosses a 222-byte radio payload budget.
+- `lora://<device>[@<baud>][?mtu=<n>]` peer addresses: parse_lora_peer
+  recognizes radio links in the existing daemon `--peers` list, so
+  the sync scheduling, contact logging and peer-identity handling
+  dial radios with no new configuration plumbing. A below-minimum
+  MTU keeps the default (fail-closed); empty devices and non-lora
+  addresses never parse.
+- `dial` opens the real serial port under the cargo feature "lora";
+  built without it the link is skipped with a fail-closed log entry
+  instead of silently pretending to dial.
+- `lora_contact_logged` is the shared daemon/CLI one-contact entry
+  point with the standard contact-log write (peer EID, direction,
+  outcome, counters); a failed contact is logged as failed and never
+  breaks on log errors.
+- CLI: `dtn-link lora <device>[@baud] [mtu] [--insecure]` parses the
+  same link spec, opens the serial port, runs one secured (keyring +
+  TOFU) or plaintext contact and prints the peer EID with the
+  sent/received counters; fail-closed without the lora feature.
+- Honest scope: the radio path has no per-segment acknowledgements
+  and no progressive-write accounting, so an interrupted transfer is
+  not stored as a reactive-fragment resume here (the TCP-lite and
+  TCPCLv4 paths keep that behavior); the peer engine dedups on
+  (source EID, creation timestamp), so a repeated full send is safe.
+- Tests (6): link-spec parsing (device paths, baud, mtu, minimum,
+  rejects), invalid-MTU rejection before any I/O, two-way bundle
+  exchange over an in-memory link, multi-MTU segmentation with
+  counted totals, hello-key TOFU on both sides, and the contact-log
+  outcome write (success and failure).
+
 ## 0.52.0 (2026-12-21)
 
 Phase 53 — MTU-aware LoRa/serial transport: off-grid nodes without
