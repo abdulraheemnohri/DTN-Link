@@ -22,9 +22,11 @@ dtn-management.workspace = true
 dtn-app.workspace = true
 dtn-federation.workspace = true
 dtn-gateway.workspace = true
+dtn-transport.workspace = true
 ed25519-dalek.workspace = true
 rusqlite.workspace = true
 
 [features]
 tls = ["dtn-daemon/tls"]
 fetch = ["dtn-gateway/fetch"]
+lora = ["dtn-daemon/lora", "dtn-transport/serial"]

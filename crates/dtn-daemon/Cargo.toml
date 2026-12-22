@@ -15,10 +15,12 @@ dtn-bpsec.workspace = true
 dtn-keyring.workspace = true
 ed25519-dalek.workspace = true
 dtn-diagnostics.workspace = true
+dtn-transport.workspace = true
 rusqlite.workspace = true
 
 [features]
 tls = ["dtn-tcpcl/tls"]
+lora = ["dtn-transport/serial"]
 
 [target.'cfg(feature = "tls")'.dev-dependencies]
 rcgen = "0.13"
