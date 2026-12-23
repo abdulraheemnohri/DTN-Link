@@ -256,6 +256,29 @@ test suite covers:
 * LoRa contacts with multi-MTU bundles over in-memory and real TCP
   links (two-way delivery, tiny and default MTUs).
 
+## Daemon / CLI contacts over Bluetooth and Wi-Fi Direct (Phase 55)
+
+Bluetooth and Wi-Fi Direct links now dial through the same daemon
+surface as TCP and LoRa peers (`crates/dtn-daemon/src/bt_wfd.rs`):
+
+* `bt://<device>[@<baud>]` — an OS-paired Bluetooth SPP / RFCOMM
+  serial device (/dev/rfcomm0, a Windows SPP COM port). RFCOMM is a
+  reliable byte stream, so the contact runs the TCPCL-lite wire
+  format (length-prefixed frames) with hello-key TOFU learning,
+  signed bundles, epidemic suppression and fragment-aware receive;
+  the cargo feature `bt` (daemon/CLI) opens the real device.
+* `wfd://<host>[:<port>]` — a Wi-Fi Direct group owner on the p2p
+  interface (default port 4556). A Wi-Fi Direct group is an ordinary
+  IP network, so the contact is the plain TCP daemon exchange over a
+  connected socket; the group-owner side is the normal `dtn-link
+  daemon --listen` on the p2p address of the owner.
+
+Both address forms work as daemon `--peers` entries (dialled on the
+normal sync schedule with contact-log writes) and as one-shot CLI
+contacts: `dtn-link bt <device>[@baud] [--insecure]` and
+`dtn-link wfd <host>[:port] [--insecure]`. Failures are recorded as
+failed contacts; without the `bt` cargo feature the Bluetooth path
+fails closed instead of pretending to dial.
 ## Honest scope
 
 Pairing and RFCOMM socket creation belong to the OS; an OS-paired

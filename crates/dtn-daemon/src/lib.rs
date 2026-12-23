@@ -92,6 +92,12 @@ pub use pin_store::TofuPinStore;
 /// daemon sync loop and the CLI.
 pub mod lora;
 
+/// Phase 55: Bluetooth / Wi-Fi Direct contacts - the `bt://` and
+/// `wfd://` peer-address parsing, the length-prefixed Bluetooth
+/// exchange, the Wi-Fi Direct TCP dial path and the contact helpers
+/// shared by the daemon sync loop and the CLI.
+pub mod bt_wfd;
+
 #[cfg(feature = "tls")]
 use dtn_tcpcl::v4_tls::{cert_pin, TofuClientSetup, TlsClientSetup, TlsServerSetup};
 
@@ -1368,6 +1374,15 @@ fn sync_peers(
 ) {
     loop {
         for addr in &peers {
+            // Phase 55: "bt://device[@baud]" and "wfd://host[:port]"
+            // peer addresses dial Bluetooth SPP / Wi-Fi Direct links
+            // through the same contact protocol, security context,
+            // scheduling and contact logging as a TCP peer.
+            let res = sec.as_ref().map(|s| s.as_ref());
+            if let Some(peer) = bt_wfd::parse_radio_peer(addr) {
+                bt_wfd::dial(&node, res, &peer, &log);
+                continue;
+            }
             // Phase 54: a "lora://device[@baud][?mtu=n]" peer address
             // dials a LoRa TNC / serial radio modem through the same
             // exchange protocol, security context, scheduling and

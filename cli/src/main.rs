@@ -630,6 +630,141 @@ fn main() {
                 std::process::exit(2);
             }
         }
+        Some("bt") => {
+            // Phase 55: usage: dtn-link bt <device>[@baud] [--insecure]
+            // One contact over an OS-paired Bluetooth SPP / RFCOMM
+            // device, reusing the daemon contact protocol (length-
+            // prefixed frames, hello-key TOFU, signed bundles) and
+            // its contact log — exactly the surface a TCP peer gets.
+            let spec = match args.get(1) {
+                Some(s) => s.clone(),
+                None => {
+                    eprintln!(
+                        "usage:\n  dtn-link bt <device>[@baud] [--insecure]\n\nDials one contact over an OS-paired Bluetooth SPP / RFCOMM device, e.g.\n  dtn-link bt /dev/rfcomm0"
+                    );
+                    std::process::exit(2);
+                }
+            };
+            let insecure = args.iter().any(|a| a == "--insecure");
+            let link = match dtn_daemon::bt_wfd::parse_radio_peer(&format!("bt://{spec}")) {
+                Some(dtn_daemon::bt_wfd::RadioPeer::Bluetooth(l)) => l,
+                _ => {
+                    eprintln!(
+                        "error: '{spec}' is not a valid Bluetooth link spec (expected <device>[@baud])"
+                    );
+                    std::process::exit(2);
+                }
+            };
+            let sec = if insecure {
+                None
+            } else {
+                let mut home = dtn_home();
+                home.push("keys.db");
+                let kr = dtn_keyring::Keyring::open(&home).expect("open keyring");
+                Some(dtn_daemon::SecurityCtx {
+                    keyring: std::sync::Arc::new(std::sync::Mutex::new(kr)),
+                    sign_outbound: true,
+                    enforce_tofu: true,
+                    pending_rotation: None,
+                })
+            };
+            let log = {
+                let mut home = dtn_home();
+                home.push("contacts.db");
+                match dtn_diagnostics::ContactLog::open(&home) {
+                    Ok(l) => Some(std::sync::Arc::new(std::sync::Mutex::new(l))),
+                    Err(e) => {
+                        eprintln!("contact log disabled ({e})");
+                        None
+                    }
+                }
+            };
+            let node = std::sync::Arc::new(std::sync::Mutex::new(
+                Node::open(1, &db_path(), Strategy::Epidemic).expect("failed to open node"),
+            ));
+
+            match dtn_daemon::bt_wfd::bluetooth_contact(&node, sec.as_ref(), &link, &log) {
+                Ok((peer, counts)) => println!(
+                    "Bluetooth contact with {} ({} baud): peer {}, sent {}, received {}",
+                    link.device,
+                    link.baud,
+                    peer.as_uri(),
+                    counts.sent,
+                    counts.received
+                ),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("wfd") => {
+            // Phase 55: usage: dtn-link wfd <host>[:port] [--insecure]
+            // One contact with a Wi-Fi Direct group owner over the
+            // ordinary IP network the group negotiated; the daemon
+            // contact protocol, security and contact log as usual.
+            let spec = match args.get(1) {
+                Some(s) => s.clone(),
+                None => {
+                    eprintln!(
+                        "usage:\n  dtn-link wfd <host>[:port] [--insecure]\n\nDials one contact with a Wi-Fi Direct group owner, e.g.\n  dtn-link wfd 192.168.49.1"
+                    );
+                    std::process::exit(2);
+                }
+            };
+            let insecure = args.iter().any(|a| a == "--insecure");
+            let peer = match dtn_daemon::bt_wfd::parse_radio_peer(&format!("wfd://{spec}")) {
+                Some(dtn_daemon::bt_wfd::RadioPeer::WifiDirect(p)) => p,
+                _ => {
+                    eprintln!(
+                        "error: '{spec}' is not a valid Wi-Fi Direct peer spec (expected <host>[:port])"
+                    );
+                    std::process::exit(2);
+                }
+            };
+            let sec = if insecure {
+                None
+            } else {
+                let mut home = dtn_home();
+                home.push("keys.db");
+                let kr = dtn_keyring::Keyring::open(&home).expect("open keyring");
+                Some(dtn_daemon::SecurityCtx {
+                    keyring: std::sync::Arc::new(std::sync::Mutex::new(kr)),
+                    sign_outbound: true,
+                    enforce_tofu: true,
+                    pending_rotation: None,
+                })
+            };
+            let log = {
+                let mut home = dtn_home();
+                home.push("contacts.db");
+                match dtn_diagnostics::ContactLog::open(&home) {
+                    Ok(l) => Some(std::sync::Arc::new(std::sync::Mutex::new(l))),
+                    Err(e) => {
+                        eprintln!("contact log disabled ({e})");
+                        None
+                    }
+                }
+            };
+            let node = std::sync::Arc::new(std::sync::Mutex::new(
+                Node::open(1, &db_path(), Strategy::Epidemic).expect("failed to open node"),
+            ));
+
+            match dtn_daemon::bt_wfd::wifi_direct_contact(&node, sec.as_ref(), &peer, &log) {
+                Ok((eid, counts)) => println!(
+                    "Wi-Fi Direct contact with {}:{}: peer {}, sent {}, received {}",
+                    peer.host,
+                    peer.port,
+                    eid.as_uri(),
+                    counts.sent,
+                    counts.received
+                ),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("verify") => {
             // usage: dtn-link verify [pubkey-32-byte-hex]   (bundle bytes on stdin)
             // Without a pubkey argument, the trusted key for the bundle's
@@ -1405,6 +1540,8 @@ usage:
   dtn-link federation show <plan-file> [regions-file]
   dtn-link federation route <plan-file> <regions-file> <eid>
   dtn-link federation sweep <plan-file> <regions-file> [--insecure]
+  dtn-link bt <device>[@baud] [--insecure]
+  dtn-link wfd <host>[:port] [--insecure]
   dtn-link version"
             );
             std::process::exit(2);

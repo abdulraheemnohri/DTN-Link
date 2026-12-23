@@ -1,3 +1,28 @@
+## 0.54.0 (2026-12-23)
+
+Phase 55 — Bluetooth / Wi-Fi Direct contacts in the daemon and CLI:
+platform radio links now dial through the same contact path as TCP
+and LoRa peers.
+
+- dtn-daemon::bt_wfd: `exchange_bt_counted` runs the full TCPCL-lite
+  contact protocol (EID greeting, optional Ed25519 hello-key TOFU
+  learning + signed key-rotation announcement, epidemic suppression,
+  counted send/receive loops, fragment-aware receive) over
+  length-prefixed frames on any Bluetooth SPP / RFCOMM byte stream.
+- `bt://<device>[@<baud>]` and `wfd://<host>[:<port>]` peer
+  addresses parse into RadioPeer (Bluetooth / Wi-Fi Direct group
+  owner); daemon `--peers` entries in either form dial on the normal
+  sync schedule through `bt_wfd::dial` with the standard contact-log
+  write. A `wfd://` contact is the plain TCP daemon exchange over a
+  connected socket (a Wi-Fi Direct group is an ordinary IP network).
+- CLI: `dtn-link bt <device>[@baud] [--insecure]` and
+  `dtn-link wfd <host>[:port] [--insecure]` one-shot contacts
+  through the shared bluetooth_contact / wifi_direct_contact entry
+  points.
+- Fail-closed: without the `bt` cargo feature the Bluetooth dial
+  logs a failed contact instead of pretending to open a device.
+- 7 new tests over in-memory links and real loopback TCP;
+  docs/adapters.md; architecture.md roadmap; workspace 0.54.0.
 ## 0.53.0 (2026-12-22)
 
 Phase 54 — LoRa contacts in the daemon and CLI: off-grid nodes now

@@ -30,3 +30,4 @@ rusqlite.workspace = true
 tls = ["dtn-daemon/tls"]
 fetch = ["dtn-gateway/fetch"]
 lora = ["dtn-daemon/lora", "dtn-transport/serial"]
+bt = ["dtn-daemon/bt"]
