@@ -160,6 +160,20 @@ impl NodeSnapshot {
             metrics.insert("bundles_sent".to_string(), sent);
             metrics.insert("bundles_received".to_string(), received);
             metrics.insert("resumes_stored".to_string(), resumes);
+            // Phase 56: per-link-family contact totals so the network
+            // inventory shows how much traffic flows over radio links
+            // (Bluetooth SPP/RFCOMM and Wi-Fi Direct group owners).
+            // kind_totals reports every family, so the metrics are
+            // present (0) even without radio contacts and collector
+            // totals stay aligned across snapshots.
+            for (kind, kind_contacts, _) in log.kind_totals()? {
+                let key = match kind {
+                    dtn_diagnostics::Kind::Bluetooth => "contacts_bt",
+                    dtn_diagnostics::Kind::WifiDirect => "contacts_wfd",
+                    _ => continue,
+                };
+                metrics.insert(key.to_string(), kind_contacts as u64);
+            }
         }
         Ok(NodeSnapshot {
             node_eid: node.eid().as_uri(),
@@ -672,6 +686,53 @@ key"
         // The encoded snapshot carries the metric to the collector.
         let d = NodeSnapshot::decode(&s.encode()).expect("decode");
         assert_eq!(d.metrics.get("resumes_stored"), Some(&2));
+        std::fs::remove_file(&db).ok();
+        std::fs::remove_file(&log_path).ok();
+    }
+
+    #[test]
+    fn snapshot_scan_surfaces_radio_link_kinds() {
+        let db = test_db_path("scan-radio");
+        let log_path = test_db_path("scan-radio-log");
+        let node = Node::open(4, &db, Strategy::Epidemic).expect("node");
+        let mut log = ContactLog::open(&log_path).expect("contact log");
+        for (peer, kind, ok) in [
+            ("ipn:7.0", dtn_diagnostics::Kind::Bluetooth, true),
+            ("wfd-owner", dtn_diagnostics::Kind::WifiDirect, false),
+        ] {
+            log.record(&dtn_diagnostics::ContactRecord {
+                peer: peer.into(),
+                started_at: 1_700_000_000,
+                direction: dtn_diagnostics::Direction::Outgoing,
+                sent: 1,
+                received: 0,
+                resumes: 0,
+                ok,
+                kind,
+            })
+            .expect("record");
+        }
+        let s = NodeSnapshot::scan_node(&node, Some(&log), 1_700_000_000, 3600).expect("scan");
+        assert_eq!(s.metrics.get("contacts_bt"), Some(&1));
+        assert_eq!(s.metrics.get("contacts_wfd"), Some(&1));
+        // The encoded snapshot carries the radio metrics to the
+        // collector.
+        let d = NodeSnapshot::decode(&s.encode()).expect("decode");
+        assert_eq!(d.metrics.get("contacts_bt"), Some(&1));
+        assert_eq!(d.metrics.get("contacts_wfd"), Some(&1));
+        std::fs::remove_file(&db).ok();
+        std::fs::remove_file(&log_path).ok();
+    }
+
+    #[test]
+    fn snapshot_scan_radio_metrics_present_without_radio_contacts() {
+        let db = test_db_path("scan-radio-empty");
+        let log_path = test_db_path("scan-radio-empty-log");
+        let node = Node::open(5, &db, Strategy::Epidemic).expect("node");
+        let log = ContactLog::open(&log_path).expect("contact log");
+        let s = NodeSnapshot::scan_node(&node, Some(&log), 1_700_000_000, 3600).expect("scan");
+        assert_eq!(s.metrics.get("contacts_bt"), Some(&0));
+        assert_eq!(s.metrics.get("contacts_wfd"), Some(&0));
         std::fs::remove_file(&db).ok();
         std::fs::remove_file(&log_path).ok();
     }

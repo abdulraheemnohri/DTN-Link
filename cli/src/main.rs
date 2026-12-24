@@ -86,6 +86,17 @@ fn main() {
                             }
                             Err(e) => eprintln!("contact log read failed: {e}"),
                         }
+                        // Phase 56: per-link-family totals (peer /
+                        // gateway / federation / bt / wfd).
+                        match log.kind_totals() {
+                            Ok(kinds) => {
+                                println!("=== Contacts by link kind ===");
+                                for (kind, contacts, ok) in kinds {
+                                    println!("{:12} contacts={} ok={}", kind.as_str(), contacts, ok);
+                                }
+                            }
+                            Err(e) => eprintln!("contact kind totals read failed: {e}"),
+                        }
                     }
                     Err(e) => eprintln!("contact log open failed: {e}"),
                 }

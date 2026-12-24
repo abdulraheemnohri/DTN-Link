@@ -1,3 +1,25 @@
+## 0.55.0 (2026-12-24)
+
+Phase 56 — radio-link diagnostics coverage: bt:// and wfd://
+contacts are now a first-class kind in the diagnostics and
+management planes.
+
+- dtn-diagnostics: ContactLog Kind gains the Bluetooth ("bt") and
+  WifiDirect ("wfd") link families; ContactLog::kind_totals()
+  reports per-kind (contacts, successful) totals in declaration
+  order, zero-filled so every family is always visible.
+- dtn-daemon::bt_wfd: bluetooth_contact_logged / bluetooth_contact /
+  wifi_direct_contact now tag their contact-log writes with the
+  Bluetooth / Wi-Fi Direct kind on the success and failure paths
+  alike, so the doctor and the management snapshots can tell radio
+  traffic from TCP traffic.
+- dtn-management: NodeSnapshot::scan_node publishes contacts_bt and
+  contacts_wfd metrics from the contact log (present, zero, even
+  without radio contacts), so inventory totals stay aligned.
+- CLI: dtn-link doctor prints a "Contacts by link kind" section.
+- 5 new tests; docs/diagnostics.md; architecture.md roadmap;
+  workspace 0.55.0.
+
 ## 0.54.0 (2026-12-23)
 
 Phase 55 — Bluetooth / Wi-Fi Direct contacts in the daemon and CLI:

@@ -11,7 +11,9 @@
 //!
 //! Contact kinds: ordinary daemon peers (`Kind::Peer`), gateway
 //! contacts (`Kind::Gateway`) and federation gateway sweeps
-//! (`Kind::Federation`) all land in the same log, tagged, so
+//! (`Kind::Federation`) and the Phase 56 radio link families —
+//! Bluetooth SPP/RFCOMM (`Kind::Bluetooth`) and Wi-Fi Direct
+//! (`Kind::WifiDirect`) — all land in the same log, tagged, so
 //! `dtn-link doctor` can show where traffic actually flows.
 //!
 //! Honest scope: the log is local to one node — there is no
@@ -173,6 +175,10 @@ pub enum Kind {
     Gateway,
     /// A federation sweep contact with a remote-region gateway.
     Federation,
+    /// A Bluetooth SPP/RFCOMM radio contact (bt:// peers, Phase 56).
+    Bluetooth,
+    /// A Wi-Fi Direct group-owner contact (wfd:// peers, Phase 56).
+    WifiDirect,
 }
 
 impl Kind {
@@ -181,6 +187,8 @@ impl Kind {
             Kind::Peer => "peer",
             Kind::Gateway => "gateway",
             Kind::Federation => "federation",
+            Kind::Bluetooth => "bt",
+            Kind::WifiDirect => "wfd",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -188,6 +196,8 @@ impl Kind {
             "peer" => Some(Kind::Peer),
             "gateway" => Some(Kind::Gateway),
             "federation" => Some(Kind::Federation),
+            "bt" => Some(Kind::Bluetooth),
+            "wfd" => Some(Kind::WifiDirect),
             _ => None,
         }
     }
@@ -373,6 +383,43 @@ impl ContactLog {
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
+    }
+
+    /// Phase 56: per-link-family totals over the whole log as
+    /// (kind, contacts, successful) tuples in declaration order.
+    /// Kinds with no recorded rows are reported as zeros, so callers
+    /// (the doctor, the management snapshot) always see every link
+    /// family. Unknown kind strings (corrupt or foreign rows) are
+    /// ignored.
+    pub fn kind_totals(&self) -> Result<Vec<(Kind, usize, usize)>, rusqlite::Error> {
+        const ALL: [Kind; 5] = [
+            Kind::Peer,
+            Kind::Gateway,
+            Kind::Federation,
+            Kind::Bluetooth,
+            Kind::WifiDirect,
+        ];
+        let mut out: Vec<(Kind, usize, usize)> =
+            ALL.iter().map(|k| (*k, 0usize, 0usize)).collect();
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, COUNT(*), COALESCE(SUM(ok), 0) FROM contacts GROUP BY kind",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as usize,
+                r.get::<_, i64>(2)? as usize,
+            ))
+        })?;
+        for row in rows {
+            let (kind, contacts, ok) = row?;
+            if let Some(kind) = Kind::parse(&kind) {
+                if let Some(slot) = out.iter_mut().find(|(k, _, _)| *k == kind) {
+                    *slot = (kind, contacts, ok);
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -767,6 +814,137 @@ mod tests {
             .map(|p| p.total_resumes)
             .sum();
         assert_eq!(total, 3);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn radio_kinds_roundtrip_and_filter() {
+        assert_eq!(Kind::parse(Kind::Bluetooth.as_str()), Some(Kind::Bluetooth));
+        assert_eq!(Kind::parse(Kind::WifiDirect.as_str()), Some(Kind::WifiDirect));
+        assert_eq!(Kind::Bluetooth.as_str(), "bt");
+        assert_eq!(Kind::WifiDirect.as_str(), "wfd");
+        assert_eq!(Kind::parse("peer"), Some(Kind::Peer));
+        assert_eq!(Kind::parse("bogus"), None);
+
+        let mut log = ContactLog::open_in_memory().unwrap();
+        log.record(&ContactRecord {
+            peer: "ipn:2.0".into(),
+            started_at: 1000,
+            direction: Direction::Outgoing,
+            sent: 1,
+            received: 0,
+            resumes: 0,
+            ok: true,
+            kind: Kind::Bluetooth,
+        })
+        .unwrap();
+        log.record(&ContactRecord {
+            peer: "wfd-owner-1".into(),
+            started_at: 2000,
+            direction: Direction::Outgoing,
+            sent: 2,
+            received: 3,
+            resumes: 0,
+            ok: false,
+            kind: Kind::WifiDirect,
+        })
+        .unwrap();
+
+        let bt = log.summary_of(Kind::Bluetooth).unwrap();
+        assert_eq!(bt.len(), 1);
+        assert_eq!(bt[0].peer, "ipn:2.0");
+
+        let wfd = log.summary_of(Kind::WifiDirect).unwrap();
+        assert_eq!(wfd.len(), 1);
+        assert_eq!(wfd[0].total_received, 3);
+        assert!(wfd[0].unreachable());
+
+        // summary() still spans all link families.
+        assert_eq!(log.summary().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn kind_totals_report_every_family() {
+        let mut log = ContactLog::open_in_memory().unwrap();
+        // No rows yet: every kind reported, all zero.
+        let totals = log.kind_totals().unwrap();
+        assert_eq!(totals.len(), 5);
+        assert!(totals.iter().all(|(_, c, s)| *c == 0 && *s == 0));
+
+        log.record(&ContactRecord {
+            peer: "ipn:2.0".into(),
+            started_at: 1,
+            direction: Direction::Outgoing,
+            sent: 1,
+            received: 0,
+            resumes: 0,
+            ok: true,
+            kind: Kind::Peer,
+        })
+        .unwrap();
+        log.record(&ContactRecord {
+            peer: "ipn:3.0".into(),
+            started_at: 2,
+            direction: Direction::Outgoing,
+            sent: 0,
+            received: 1,
+            resumes: 0,
+            ok: true,
+            kind: Kind::Bluetooth,
+        })
+        .unwrap();
+        log.record(&ContactRecord {
+            peer: "wfd-owner".into(),
+            started_at: 3,
+            direction: Direction::Outgoing,
+            sent: 0,
+            received: 0,
+            resumes: 0,
+            ok: false,
+            kind: Kind::WifiDirect,
+        })
+        .unwrap();
+
+        let totals = log.kind_totals().unwrap();
+        let peer = totals.iter().find(|(k, _, _)| *k == Kind::Peer).unwrap();
+        assert_eq!((peer.1, peer.2), (1, 1));
+        let bt = totals.iter().find(|(k, _, _)| *k == Kind::Bluetooth).unwrap();
+        assert_eq!((bt.1, bt.2), (1, 1));
+        let wfd = totals.iter().find(|(k, _, _)| *k == Kind::WifiDirect).unwrap();
+        assert_eq!((wfd.1, wfd.2), (1, 0));
+        let gw = totals.iter().find(|(k, _, _)| *k == Kind::Gateway).unwrap();
+        assert_eq!((gw.1, gw.2), (0, 0));
+    }
+
+    #[test]
+    fn pre_radio_rows_read_back_as_peer() {
+        // A contacts.db written before Phase 56 has only the older
+        // kind strings; the radio families must simply read as absent
+        // (zero) and the old rows keep their family.
+        let db = tmp_db("migrate-radio");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE contacts (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   peer TEXT NOT NULL,
+                   started_at INTEGER NOT NULL,
+                   direction TEXT NOT NULL,
+                   sent INTEGER NOT NULL,
+                   received INTEGER NOT NULL,
+                   ok INTEGER NOT NULL,
+                   kind TEXT NOT NULL DEFAULT 'peer');
+                 INSERT INTO contacts (peer, started_at, direction, sent, received, ok, kind)
+                 VALUES ('ipn:3.0', 7, 'out', 2, 1, 1, 'peer');",
+            )
+            .unwrap();
+        }
+        let log = ContactLog::open(&db).unwrap();
+        let totals = log.kind_totals().unwrap();
+        let peer = totals.iter().find(|(k, _, _)| *k == Kind::Peer).unwrap();
+        assert_eq!((peer.1, peer.2), (1, 1));
+        let bt = totals.iter().find(|(k, _, _)| *k == Kind::Bluetooth).unwrap();
+        assert_eq!((bt.1, bt.2), (0, 0));
         let _ = std::fs::remove_file(&db);
     }
 }

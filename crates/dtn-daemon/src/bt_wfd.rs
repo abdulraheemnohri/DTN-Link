@@ -331,7 +331,7 @@ pub fn bluetooth_contact_logged<S: Read + Write>(
                 Direction::Outgoing,
                 !counts.failed,
                 counts,
-                Kind::Peer,
+                Kind::Bluetooth,
             );
             Ok((peer, counts))
         }
@@ -342,7 +342,7 @@ pub fn bluetooth_contact_logged<S: Read + Write>(
                 Direction::Outgoing,
                 false,
                 ContactCounts::default(),
-                Kind::Peer,
+                Kind::Bluetooth,
             );
             Err(e)
         }
@@ -371,7 +371,7 @@ pub fn bluetooth_contact(
                     Direction::Outgoing,
                     false,
                     ContactCounts::default(),
-                    Kind::Peer,
+                    Kind::Bluetooth,
                 );
                 return Err(format!("bluetooth device {} unavailable: {e}", link.device));
             }
@@ -388,7 +388,7 @@ pub fn bluetooth_contact(
             Direction::Outgoing,
             false,
             ContactCounts::default(),
-            Kind::Peer,
+            Kind::Bluetooth,
         );
         Err(format!(
             "bluetooth device {} skipped: this binary was built without the \"bt\" cargo feature",
@@ -415,7 +415,7 @@ pub fn wifi_direct_contact(
             Direction::Outgoing,
             false,
             ContactCounts::default(),
-            Kind::Peer,
+            Kind::WifiDirect,
         );
         format!("wfd group owner {}:{} unavailable: {e}", peer.host, peer.port)
     })?;
@@ -428,7 +428,7 @@ pub fn wifi_direct_contact(
                 Direction::Outgoing,
                 !counts.failed,
                 counts,
-                Kind::Peer,
+                Kind::WifiDirect,
             );
             Ok((eid, counts))
         }
@@ -439,7 +439,7 @@ pub fn wifi_direct_contact(
                 Direction::Outgoing,
                 false,
                 ContactCounts::default(),
-                Kind::Peer,
+                Kind::WifiDirect,
             );
             Err(format!("wfd contact with {addr} failed: {e}"))
         }
@@ -650,6 +650,15 @@ mod tests {
         assert_eq!(peers[0].successful, 1);
         assert_eq!(peers[0].total_received, 1);
         assert_eq!(peers[0].total_sent, 0);
+        // Phase 56: the record carries the Bluetooth link kind.
+        let recs = log
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .contacts_since(0)
+            .unwrap();
+        assert_eq!(recs[0].kind, Kind::Bluetooth);
     }
 
     #[test]
@@ -698,6 +707,15 @@ mod tests {
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].successful, 1);
         assert_eq!(peers[0].total_sent, 1);
+        // Phase 56: the record carries the Wi-Fi Direct link kind.
+        let recs = log
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .contacts_since(0)
+            .unwrap();
+        assert_eq!(recs[0].kind, Kind::WifiDirect);
     }
 
     #[test]
@@ -724,6 +742,15 @@ mod tests {
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].successful, 0);
         assert_eq!(node.lock().unwrap().inbox().unwrap().len(), 0);
+        // The failed dial is still tagged as a Wi-Fi Direct contact.
+        let recs = log
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .contacts_since(0)
+            .unwrap();
+        assert_eq!(recs[0].kind, Kind::WifiDirect);
     }
 
     #[test]
@@ -747,5 +774,14 @@ mod tests {
         let peers = log.as_ref().unwrap().lock().unwrap().summary().unwrap();
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].successful, 0);
+        // The failed dial is still tagged as a Bluetooth contact.
+        let recs = log
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .contacts_since(0)
+            .unwrap();
+        assert_eq!(recs[0].kind, Kind::Bluetooth);
     }
 }

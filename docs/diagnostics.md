@@ -39,7 +39,7 @@ records every inter-region gateway contact:
 | sent | bundles this node pushed to the peer during the contact |
 | received | bundles newly stored from the peer (duplicates/rejects not counted) |
 | started_at | unix seconds |
-| kind | `peer` (daemon contact) / `gateway` (internet or satellite pass) / `federation` (inter-region sweep) |
+| kind | `peer` (daemon contact) / `gateway` (internet or satellite pass) / `federation` (inter-region sweep) / `bt` (Bluetooth SPP/RFCOMM) / `wfd` (Wi-Fi Direct group owner) |
 
 Phase 15: the counters are filled by the counted exchange variants
 (`dtn_daemon::exchange_counted`, `exchange_v4_counted`,
@@ -51,7 +51,14 @@ migrated in place on open (existing rows read back as `kind = peer`).
 count, last-contact time, total sent/received and staleness
 (`stale_for(now)`). A peer with attempts but zero successes is
 `unreachable()`. `summary_of(kind)` restricts the aggregation to one
-contact kind (peers vs gateway passes vs federation traffic).
+contact kind (peers vs gateway passes vs federation vs radio
+links). `kind_totals()` reports the (contacts, successful) totals
+of every link family in one call, zero-filled.
+
+Phase 56: Bluetooth (`bt`) and Wi-Fi Direct (`wfd`) contacts are
+tagged with their link family by the daemon (`dtn_daemon::bt_wfd`),
+`dtn-link doctor` shows a "Contacts by link kind" section, and the
+management snapshots carry `contacts_bt` / `contacts_wfd` metrics.
 
 ## CLI
 
