@@ -1,4 +1,4 @@
-//! Phase 54: LoRa / serial radio-modem contacts in the daemon and CLI.
+successfully downloaded text file (SHA: 515543dd142d7177e0698104ce2134a7b29922fd)//! Phase 54: LoRa / serial radio-modem contacts in the daemon and CLI.
 //!
 //! A LoRa link is not a TCP socket: it is a slow, half-duplex,
 //! small-frame byte stream (a LoRa TNC or a serial radio modem). The
@@ -319,7 +319,7 @@ pub fn lora_contact_logged<S: Read + Write>(
                 Direction::Outgoing,
                 !counts.failed,
                 counts,
-                Kind::Peer,
+                Kind::Lora,
             );
             Ok((peer, counts))
         }
@@ -330,7 +330,7 @@ pub fn lora_contact_logged<S: Read + Write>(
                 Direction::Outgoing,
                 false,
                 ContactCounts::default(),
-                Kind::Peer,
+                Kind::Lora,
             );
             Err(e)
         }
@@ -363,7 +363,7 @@ pub fn dial(
                     Direction::Outgoing,
                     false,
                     ContactCounts::default(),
-                    Kind::Peer,
+                    Kind::Lora,
                 );
             }
         }
@@ -382,7 +382,7 @@ pub fn dial(
             Direction::Outgoing,
             false,
             ContactCounts::default(),
-            Kind::Peer,
+            Kind::Lora,
         );
     }
 }
@@ -590,5 +590,11 @@ mod tests {
         assert_eq!(peers[0].successful, 1);
         assert_eq!(peers[0].total_received, 1);
         assert_eq!(peers[0].total_sent, 0);
+        // Phase 57: the contact is tagged with the LoRa link family.
+        let totals = log.as_ref().unwrap().lock().unwrap().kind_totals().unwrap();
+        let lora_row = totals.iter().find(|(k, _, _)| *k == Kind::Lora).unwrap();
+        assert_eq!((lora_row.1, lora_row.2), (1, 1));
+        let peer_row = totals.iter().find(|(k, _, _)| *k == Kind::Peer).unwrap();
+        assert_eq!((peer_row.1, peer_row.2), (0, 0));
     }
 }

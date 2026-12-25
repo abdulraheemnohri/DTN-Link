@@ -1,4 +1,4 @@
-//! dtn-diagnostics — node health //! reports and contact diagnostics.
+successfully downloaded text file (SHA: a599f43fe7bb638703050b73e5215157856edd5a)//! dtn-diagnostics — node health //! reports and contact diagnostics.
 //!
 //! Two surfaces:
 //!   * `HealthReport::scan(&Node, now, soon)` — a store-wide health
@@ -179,6 +179,8 @@ pub enum Kind {
     Bluetooth,
     /// A Wi-Fi Direct group-owner contact (wfd:// peers, Phase 56).
     WifiDirect,
+    /// A LoRa TNC / serial radio-modem contact (lora:// peers, Phase 57).
+    Lora,
 }
 
 impl Kind {
@@ -189,6 +191,7 @@ impl Kind {
             Kind::Federation => "federation",
             Kind::Bluetooth => "bt",
             Kind::WifiDirect => "wfd",
+            Kind::Lora => "lora",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -198,6 +201,7 @@ impl Kind {
             "federation" => Some(Kind::Federation),
             "bt" => Some(Kind::Bluetooth),
             "wfd" => Some(Kind::WifiDirect),
+            "lora" => Some(Kind::Lora),
             _ => None,
         }
     }
@@ -392,12 +396,13 @@ impl ContactLog {
     /// family. Unknown kind strings (corrupt or foreign rows) are
     /// ignored.
     pub fn kind_totals(&self) -> Result<Vec<(Kind, usize, usize)>, rusqlite::Error> {
-        const ALL: [Kind; 5] = [
+        const ALL: [Kind; 6] = [
             Kind::Peer,
             Kind::Gateway,
             Kind::Federation,
             Kind::Bluetooth,
             Kind::WifiDirect,
+            Kind::Lora,
         ];
         let mut out: Vec<(Kind, usize, usize)> =
             ALL.iter().map(|k| (*k, 0usize, 0usize)).collect();
@@ -868,7 +873,7 @@ mod tests {
         let mut log = ContactLog::open_in_memory().unwrap();
         // No rows yet: every kind reported, all zero.
         let totals = log.kind_totals().unwrap();
-        assert_eq!(totals.len(), 5);
+        assert_eq!(totals.len(), 6);
         assert!(totals.iter().all(|(_, c, s)| *c == 0 && *s == 0));
 
         log.record(&ContactRecord {
@@ -904,6 +909,17 @@ mod tests {
             kind: Kind::WifiDirect,
         })
         .unwrap();
+        log.record(&ContactRecord {
+            peer: "lora-tnc".into(),
+            started_at: 4,
+            direction: Direction::Outgoing,
+            sent: 0,
+            received: 1,
+            resumes: 0,
+            ok: true,
+            kind: Kind::Lora,
+        })
+        .unwrap();
 
         let totals = log.kind_totals().unwrap();
         let peer = totals.iter().find(|(k, _, _)| *k == Kind::Peer).unwrap();
@@ -914,6 +930,8 @@ mod tests {
         assert_eq!((wfd.1, wfd.2), (1, 0));
         let gw = totals.iter().find(|(k, _, _)| *k == Kind::Gateway).unwrap();
         assert_eq!((gw.1, gw.2), (0, 0));
+        let lora = totals.iter().find(|(k, _, _)| *k == Kind::Lora).unwrap();
+        assert_eq!((lora.1, lora.2), (1, 1));
     }
 
     #[test]

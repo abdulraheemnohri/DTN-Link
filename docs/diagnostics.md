@@ -1,4 +1,4 @@
-# Diagnostics (management layer)
+successfully downloaded text file (SHA: e51c5ac58eaddecd5e46a1540659ba7dfebfc4ab)# Diagnostics (management layer)
 
 The management layer lives in `crates/dtn-diagnostics`. It answers two
 operational questions without moving any bundles:
@@ -39,7 +39,7 @@ records every inter-region gateway contact:
 | sent | bundles this node pushed to the peer during the contact |
 | received | bundles newly stored from the peer (duplicates/rejects not counted) |
 | started_at | unix seconds |
-| kind | `peer` (daemon contact) / `gateway` (internet or satellite pass) / `federation` (inter-region sweep) / `bt` (Bluetooth SPP/RFCOMM) / `wfd` (Wi-Fi Direct group owner) |
+| kind | `peer` (daemon contact) / `gateway` (internet or satellite pass) / `federation` (inter-region sweep) / `bt` (Bluetooth SPP/RFCOMM) / `wfd` (Wi-Fi Direct group owner) / `lora` (LoRa TNC or serial radio modem) |
 
 Phase 15: the counters are filled by the counted exchange variants
 (`dtn_daemon::exchange_counted`, `exchange_v4_counted`,
@@ -59,6 +59,13 @@ Phase 56: Bluetooth (`bt`) and Wi-Fi Direct (`wfd`) contacts are
 tagged with their link family by the daemon (`dtn_daemon::bt_wfd`),
 `dtn-link doctor` shows a "Contacts by link kind" section, and the
 management snapshots carry `contacts_bt` / `contacts_wfd` metrics.
+
+Phase 57: LoRa (`lora`) contacts are tagged with their link family
+by the daemon (`dtn_daemon::lora` — the contact, the failed-exchange
+write and the unavailable-device / feature-less fail-closed writes
+alike), the doctor's "Contacts by link kind" section includes them,
+and the management snapshots carry a `contacts_lora` metric
+(zero-filled, like every other family).
 
 ## CLI
 

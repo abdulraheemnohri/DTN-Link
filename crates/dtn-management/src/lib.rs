@@ -1,4 +1,4 @@
-//! Phase 33 — network-wide management plane.
+successfully downloaded text file (SHA: 575e2ed7b9766ee060aae602450821c97dacaa32)//! Phase 33 — network-wide management plane.
 //!
 //! Every node can publish a compact management snapshot of itself as
 //! an ordinary store-carry-forward bundle payload (wire format
@@ -160,9 +160,10 @@ impl NodeSnapshot {
             metrics.insert("bundles_sent".to_string(), sent);
             metrics.insert("bundles_received".to_string(), received);
             metrics.insert("resumes_stored".to_string(), resumes);
-            // Phase 56: per-link-family contact totals so the network
-            // inventory shows how much traffic flows over radio links
-            // (Bluetooth SPP/RFCOMM and Wi-Fi Direct group owners).
+            // Phase 56/57: per-link-family contact totals so the
+            // network inventory shows how much traffic flows over
+            // radio links (Bluetooth SPP/RFCOMM, Wi-Fi Direct group
+            // owners and LoRa/serial radio modems).
             // kind_totals reports every family, so the metrics are
             // present (0) even without radio contacts and collector
             // totals stay aligned across snapshots.
@@ -170,6 +171,7 @@ impl NodeSnapshot {
                 let key = match kind {
                     dtn_diagnostics::Kind::Bluetooth => "contacts_bt",
                     dtn_diagnostics::Kind::WifiDirect => "contacts_wfd",
+                    dtn_diagnostics::Kind::Lora => "contacts_lora",
                     _ => continue,
                 };
                 metrics.insert(key.to_string(), kind_contacts as u64);

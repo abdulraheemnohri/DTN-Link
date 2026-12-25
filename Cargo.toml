@@ -1,4 +1,4 @@
-resolver = "2"
+successfully downloaded text file (SHA: bf99d25230e89453f7bc842c445316038dbd6620)resolver = "2"
 members = [
     "crates/dtn-bpv7",
     "crates/dtn-identity",
@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.55.0"
+version = "0.56.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/abdulraheemnohri/DTN-Link"

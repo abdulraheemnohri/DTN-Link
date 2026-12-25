@@ -1,4 +1,23 @@
-## 0.55.0 (2026-12-24)
+## 0.56.0 (2026-12-25)
+
+Phase 57 — LoRa link-kind diagnostics coverage: lora:// radio
+contacts are now a first-class kind, completing the radio-link
+diagnostics family (bt / wfd / lora).
+
+- dtn-diagnostics: ContactLog Kind gains the Lora ("lora") link
+  family; kind_totals() reports it zero-filled like every other
+  family; the kind-totals test pins the new family and its counts.
+- dtn-daemon::lora: lora_contact_logged and the dial-side
+  fail-closed paths tag their contact-log writes with Kind::Lora
+  (previously Kind::Peer), so the doctor and the management
+  snapshots can tell LoRa radio traffic from TCP traffic.
+- dtn-management: NodeSnapshot::scan_node publishes contacts_lora
+  from the contact log (present, zero, even without radio contacts).
+- CLI: dtn-link doctor "Contacts by link kind" now lists lora.
+- Updated tests (kind totals + contact-logged kind assertion);
+  docs/diagnostics.md; architecture.md roadmap; workspace 0.56.0.
+
+successfully downloaded text file (SHA: 610bae3705548e329832e54685f489ac29d74cf7)## 0.55.0 (2026-12-24)
 
 Phase 56 — radio-link diagnostics coverage: bt:// and wfd://
 contacts are now a first-class kind in the diagnostics and

@@ -1,4 +1,4 @@
-//! dtn-link CLI (Phases 1-8 + management + federation + app layer).
+successfully downloaded text file (SHA: bff51963f9589cf91c59bacd852a80b6e7982c06)//! dtn-link CLI (Phases 1-8 + management + federation + app layer).
 use dtn_bpv7::{Bundle, Eid};
 use dtn_core::Node;
 use dtn_routing::Strategy;
@@ -86,8 +86,8 @@ fn main() {
                             }
                             Err(e) => eprintln!("contact log read failed: {e}"),
                         }
-                        // Phase 56: per-link-family totals (peer /
-                        // gateway / federation / bt / wfd).
+                        // Phase 56/57: per-link-family totals
+                        // (peer / gateway / federation / bt / wfd / lora).
                         match log.kind_totals() {
                             Ok(kinds) => {
                                 println!("=== Contacts by link kind ===");
